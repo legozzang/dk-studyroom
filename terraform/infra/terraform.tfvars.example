@@ -1,0 +1,35 @@
+# cp terraform.tfvars.example terraform.tfvars 후 값을 채운다. terraform.tfvars는 .gitignore 대상이다.
+api_key           = "<YOUR_API_KEY>"
+secret_key        = "<YOUR_SECRET_KEY>"
+name_prefix       = "<YOUR_STUDENT_ID>"
+shared_network_id = "<SHARED_NETWORK_ID>"
+
+# Shared Network 대역(콘솔 Networks 상세의 CIDR)과 VPN 대역
+db_allowed_cidr = "<SHARED_NETWORK_CIDR e.g. 10.x.x.0/24>"
+# admin_cidr: VM이 보는 내 PC의 출발지 IP 대역. ipconfig의 VPN 주소와 다를 수 있으니(VPN NAT) 아래로 확인한다.
+#   ssh cloud@<컨트롤 노드 IP> 'echo $SSH_CLIENT'   → 첫 번째 값
+# 틀리면 DB VM SSH가 timeout(ufw drop). 고친 뒤 terraform plan -replace=cloudstack_instance.db 로 다시 만든다.
+admin_cidr      = "<SOURCE_IP/32 또는 VPN 대역 e.g. 10.y.y.0/24>"
+
+# 16자 이상 임의 문자열. 예: openssl rand -base64 24
+db_password = "<RANDOM_16+_CHARS>"
+
+# ---- 노드 수 ----
+# 개선 전(기준선, VM 3대 = 학생 기본 한도): 워커 1 고정
+# worker_size = 1
+#
+# 개선 후(S1 가용성 + S6 비용, VM 최대 4대 = 증설 승인 필요):
+#   주간 워커 2(노드 1대 장애 허용), 야간 01~07시 워커 1(오토스케일러가 축소)
+# node_autoscaling = true
+# node_min_size    = 1
+# node_max_size    = 2
+# 오토스케일링 모드에서는 주간(노드 2대)에 plan·apply한다. 야간에 plan하면 size 1 -> 2 diff가 보인다(의도된 안전 방향 드리프트).
+
+# ---- DB 접근 대역 좁히기(권장, 클러스터 생성 후) ----
+# kubectl get nodes -o wide 의 INTERNAL-IP를 /32로. 워커가 늘어날 수 있으면(오토스케일링) 추가될 노드 IP도 고려한다.
+# db_client_cidrs = ["<CONTROL_IP>/32", "<WORKER1_IP>/32", "<WORKER2_IP>/32"]
+
+# ---- DB IP 고정(선택, RTO 단축) ----
+# 복원 시 DB VM을 다시 만들어도 같은 IP → platform의 DB_HOST·NetworkPolicy를 다시 apply할 필요가 없다.
+# Shared Network에서 비어 있는 주소인지 콘솔에서 확인한 뒤 지정한다.
+# db_ip_address = "<FREE_IP_IN_SHARED_NETWORK>"

@@ -1,0 +1,98 @@
+# SLO 기록 규칙·알림 단위 시험 (promtool test rules). 규칙 원본은 terraform/platform/values/kps-values.yaml
+# 실행: python scripts/extract-rules.py && promtool test rules tests/prometheus/rules_test.yaml
+rule_files:
+  - .generated-rules.yaml
+evaluation_interval: 30s
+
+tests:
+  # 1) 오류율 10%(예산 0.5%의 20배)가 1시간 넘게 지속 → page(14.4배)와 ticket(6배) 모두 발생
+  - interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_count{job="studyroom-pods",route="/api/rooms/{room_id}/availability",status="200"}'
+        values: '0+90x120'
+      - series: 'http_request_duration_seconds_count{job="studyroom-pods",route="/api/rooms/{room_id}/availability",status="503"}'
+        values: '0+10x120'
+    promql_expr_test:
+      - expr: round(1 - sli:availability:ratio_rate1h, 0.001)
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 0.1
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: StudyroomErrorBudgetFastBurn
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: "가용성 SLO 오류 예산 빠른 소진(14.4배)"
+              runbook: "scenarios/S1-node-failure.md, scenarios/S1b-db-failure.md"
+      - eval_time: 70m
+        alertname: StudyroomErrorBudgetSlowBurn
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: "가용성 SLO 오류 예산 느린 소진(6배): 업무 시간에 원인 조사"
+
+  # 2) 오류율 1%(2배): 예산을 쓰고는 있지만 page·ticket 기준(14.4배·6배) 미만 → 알림 없음(오탐 방지)
+  - interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_count{job="studyroom-pods",route="/api/rooms",status="200"}'
+        values: '0+99x120'
+      - series: 'http_request_duration_seconds_count{job="studyroom-pods",route="/api/rooms",status="503"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: StudyroomErrorBudgetFastBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: StudyroomErrorBudgetSlowBurn
+        exp_alerts: []
+
+  # 3) 백업이 멈춤 → 30분 + for 5분 뒤 ticket (RPO 15분 위험)
+  - interval: 1m
+    input_series:
+      - series: 'studyroom_backup_last_success_timestamp_seconds{job="db-node",instance="db:9100"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: StudyroomBackupStale
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: StudyroomBackupStale
+        exp_alerts:
+          - exp_labels: { severity: ticket, job: db-node, instance: "db:9100" }
+            exp_annotations:
+              summary: "DB 백업이 30분 넘게 성공하지 않음(RPO 15분 목표 위반 위험)"
+
+  # 4) DB VM 디스크 75% → ticket
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="db-node",instance="db:9100",mountpoint="/",fstype="ext4",device="/dev/vda1"}'
+        values: '25x30'
+      - series: 'node_filesystem_size_bytes{job="db-node",instance="db:9100",mountpoint="/",fstype="ext4",device="/dev/vda1"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: StudyroomDBDiskHigh
+        exp_alerts:
+          - exp_labels: { severity: ticket, job: db-node, instance: "db:9100", mountpoint: "/", fstype: ext4, device: /dev/vda1 }
+            exp_annotations:
+              summary: "DB VM 디스크 70% 초과(백업이 같은 디스크에 쌓인다: 보존 기간 또는 디스크 크기 조정)"
+
+  # 5) 비용 지표: 워커 수(컨트롤 플레인 제외, Ready만)
+  - interval: 1m
+    input_series:
+      - series: 'kube_node_status_condition{node="cp",condition="Ready",status="true"}'
+        values: '1x5'
+      - series: 'kube_node_status_condition{node="w1",condition="Ready",status="true"}'
+        values: '1x5'
+      - series: 'kube_node_status_condition{node="w2",condition="Ready",status="true"}'
+        values: '1x5'
+      - series: 'kube_node_role{node="cp",role="control-plane"}'
+        values: '1x5'
+    promql_expr_test:
+      - expr: cost:worker_nodes:ready
+        eval_time: 3m
+        exp_samples:
+          - labels: 'cost:worker_nodes:ready'
+            value: 2

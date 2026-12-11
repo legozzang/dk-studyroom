@@ -1,0 +1,48 @@
+# Terraform: state, 실제 값, provider 캐시
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan*
+terraform.tfvars
+*.auto.tfvars
+crash.log
+# lock 파일은 provider 버전 고정을 위해 커밋한다
+!.terraform.lock.hcl
+
+# 자격증명
+*.pem
+*.key
+id_*
+kubeconfig*
+*.kubeconfig
+*.config
+.env
+.env.*
+!.env.example
+
+# 백업 덤프(개인 데이터는 없지만 용량과 오프사이트 원칙)
+backups/
+*.sql.gz
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# 부하 테스트 원시 출력(요약만 evidence에 둔다)
+tests/k6/out/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 규칙 시험용 생성 파일(scripts/extract-rules.py)
+tests/prometheus/.generated-rules.yaml
+# plan JSON(sensitive 값 평문 포함) — scripts/policy-plan.sh는 저장소 밖 임시 경로를 쓴다
+*.plan.json
+plan.json
+
+# k6 원시 결과(요약 수치만 evidence/load/에 옮긴다)
+tests/k6/out/

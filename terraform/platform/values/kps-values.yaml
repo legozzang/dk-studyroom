@@ -1,0 +1,183 @@
+# kube-prometheus-stack 최소 구성 (13주차 kps-values.yaml 기반, 출처: dku-infra-course/lab1 week13-sre)
+# 워커 Medium 1~2대에 맞춰 requests를 낮췄다. 비밀번호는 Terraform set_sensitive로 준다.
+# Prometheus·Alertmanager의 Service 종류와 노드 축소용 어노테이션은 addons.tf(yamlencode)에서 변수에 따라 넣는다.
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    retention: 3d
+    scrapeInterval: 15s
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 400Mi
+      limits:
+        memory: 800Mi
+
+grafana:
+  service:
+    type: NodePort
+    nodePort: 30030
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 20m
+        memory: 48Mi
+      limits:
+        memory: 128Mi
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 24Mi
+
+# SLI 기록 규칙과 SLO 알림 (리포트 1장의 목표와 같다)
+#   가용성 SLO 99.5% (30일 허용 중단 216분, 오류 예산 0.5%), 지연 SLO: /api/* p95 < 300ms
+#   알림 설계(13주차 13-2 증상 기반 알림): page = 지금 사람이 개입, ticket = 업무 시간에 처리
+#     page   : 번레이트 14.4배(1시간 창 + 5분 창) — 1시간에 월 예산의 2% 소진
+#     ticket : 번레이트 6배(6시간 창 + 30분 창) — 6시간에 월 예산의 5% 소진(느린 소진)
+#     ticket : DB VM 디스크 70%, 백업 30분 이상 없음(RPO 15분 위험), DB VM 수집 실패, stale 응답 중(DB 장애로 조회만 가능)
+#   주의: 서버 쪽 SLI는 파드에 도달하지 못한 요청(노드·진입점 장애)을 보지 못한다 → 장애 시험의 SLI는 scripts/probe.sh(클라이언트 측)로 함께 잰다
+additionalPrometheusRulesMap:
+  studyroom-slo:
+    groups:
+      - name: studyroom-sli
+        interval: 30s
+        rules:
+          - record: sli:availability:ratio_rate5m
+            expr: |
+              sum(rate(http_request_duration_seconds_count{job="studyroom-pods",route=~"/api/.*",status!~"5.."}[5m]))
+              /
+              sum(rate(http_request_duration_seconds_count{job="studyroom-pods",route=~"/api/.*"}[5m]))
+          - record: sli:availability:ratio_rate30m
+            expr: |
+              sum(rate(http_request_duration_seconds_count{job="studyroom-pods",route=~"/api/.*",status!~"5.."}[30m]))
+              /
+              sum(rate(http_request_duration_seconds_count{job="studyroom-pods",route=~"/api/.*"}[30m]))
+          - record: sli:availability:ratio_rate1h
+            expr: |
+              sum(rate(http_request_duration_seconds_count{job="studyroom-pods",route=~"/api/.*",status!~"5.."}[1h]))
+              /
+              sum(rate(http_request_duration_seconds_count{job="studyroom-pods",route=~"/api/.*"}[1h]))
+          - record: sli:availability:ratio_rate6h
+            expr: |
+              sum(rate(http_request_duration_seconds_count{job="studyroom-pods",route=~"/api/.*",status!~"5.."}[6h]))
+              /
+              sum(rate(http_request_duration_seconds_count{job="studyroom-pods",route=~"/api/.*"}[6h]))
+          - record: sli:latency_p95:5m
+            expr: |
+              histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="studyroom-pods",route=~"/api/.*"}[5m])))
+          - record: sli:cache_hit:ratio_rate5m
+            expr: |
+              sum(rate(cache_requests_total{result="hit"}[5m]))
+              /
+              sum(rate(cache_requests_total{result=~"hit|miss"}[5m]))
+          # 비용 지표: 지금 Ready인 워커 수(컨트롤 플레인 제외). 노드-시간 = 이 값을 시간으로 적분
+          - record: cost:worker_nodes:ready
+            expr: |
+              sum(kube_node_status_condition{condition="Ready",status="true"} unless on(node) kube_node_role{role=~"control-plane|master"})
+      - name: studyroom-slo-alerts
+        rules:
+          - alert: StudyroomErrorBudgetFastBurn
+            expr: |
+              (1 - sli:availability:ratio_rate5m) > (14.4 * 0.005)
+              and
+              (1 - sli:availability:ratio_rate1h) > (14.4 * 0.005)
+            for: 2m
+            labels:
+              severity: page
+            annotations:
+              summary: "가용성 SLO 오류 예산 빠른 소진(14.4배)"
+              runbook: "scenarios/S1-node-failure.md, scenarios/S1b-db-failure.md"
+          - alert: StudyroomErrorBudgetSlowBurn
+            expr: |
+              (1 - sli:availability:ratio_rate30m) > (6 * 0.005)
+              and
+              (1 - sli:availability:ratio_rate6h) > (6 * 0.005)
+            for: 15m
+            labels:
+              severity: ticket
+            annotations:
+              summary: "가용성 SLO 오류 예산 느린 소진(6배): 업무 시간에 원인 조사"
+          - alert: StudyroomLatencyP95High
+            expr: sli:latency_p95:5m > 0.3
+            for: 5m
+            labels:
+              severity: ticket
+            annotations:
+              summary: "API p95 지연이 300ms를 넘음"
+          - alert: StudyroomNoReadyPods
+            expr: sum(kube_deployment_status_replicas_available{namespace="studyroom",deployment="studyroom-api"}) < 1
+            for: 1m
+            labels:
+              severity: page
+            annotations:
+              summary: "사용 가능한 API 파드가 없음"
+          - alert: StudyroomServingStale
+            expr: sum(rate(cache_requests_total{result="stale"}[5m])) > 0
+            for: 2m
+            labels:
+              severity: ticket
+            annotations:
+              summary: "DB 장애로 조회를 stale 캐시로 응답 중(예약 불가). 예약 실패는 가용성 SLI에 반영되어 page로도 이어질 수 있다"
+          - alert: StudyroomDBNodeDown
+            expr: up{job="db-node"} == 0
+            for: 2m
+            labels:
+              severity: ticket
+            annotations:
+              summary: "DB VM node_exporter 수집 실패(VM 정지·방화벽·네트워크 확인)"
+          - alert: StudyroomDBDiskHigh
+            expr: |
+              1 - node_filesystem_avail_bytes{job="db-node",mountpoint="/",fstype!~"tmpfs|overlay"}
+                / node_filesystem_size_bytes{job="db-node",mountpoint="/",fstype!~"tmpfs|overlay"} > 0.7
+            for: 15m
+            labels:
+              severity: ticket
+            annotations:
+              summary: "DB VM 디스크 70% 초과(백업이 같은 디스크에 쌓인다: 보존 기간 또는 디스크 크기 조정)"
+          - alert: StudyroomBackupStale
+            expr: time() - studyroom_backup_last_success_timestamp_seconds{job="db-node"} > 1800
+            for: 5m
+            labels:
+              severity: ticket
+            annotations:
+              summary: "DB 백업이 30분 넘게 성공하지 않음(RPO 15분 목표 위반 위험)"

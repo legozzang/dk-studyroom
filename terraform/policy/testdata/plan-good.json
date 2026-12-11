@@ -1,0 +1,250 @@
+{
+ "format_version": "1.2",
+ "resource_changes": [
+  {
+   "address": "cloudstack_kubernetes_cluster.k8s",
+   "type": "cloudstack_kubernetes_cluster",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "size": 2,
+     "autoscaling_enabled": true,
+     "min_size": 1,
+     "max_size": 2,
+     "service_offering": "Medium",
+     "control_nodes_size": 1
+    }
+   }
+  },
+  {
+   "address": "cloudstack_instance.db",
+   "type": "cloudstack_instance",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "db-x",
+     "tags": {
+      "project": "dk-studyroom",
+      "owner": "32222871",
+      "env": "final"
+     }
+    }
+   }
+  },
+  {
+   "address": "kubernetes_deployment_v1.app",
+   "type": "kubernetes_deployment_v1",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": "studyroom-api"
+      }
+     ],
+     "spec": [
+      {
+       "template": [
+        {
+         "spec": [
+          {
+           "container": [
+            {
+             "name": "studyroom-api",
+             "image": "docker.io/example/dk-studyroom:1.1.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+             "resources": [
+              {
+               "limits": {
+                "cpu": "500m",
+                "memory": "256Mi"
+               },
+               "requests": {
+                "cpu": "100m",
+                "memory": "128Mi"
+               }
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "kubernetes_cron_job_v1.scale[\"night\"]",
+   "type": "kubernetes_cron_job_v1",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": "hpa-night"
+      }
+     ],
+     "spec": [
+      {
+       "job_template": [
+        {
+         "spec": [
+          {
+           "template": [
+            {
+             "spec": [
+              {
+               "container": [
+                {
+                 "name": "kubectl",
+                 "image": "registry.k8s.io/kubectl:v1.32.5@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                 "resources": [
+                  {
+                   "limits": {
+                    "cpu": "500m",
+                    "memory": "256Mi"
+                   },
+                   "requests": {
+                    "cpu": "100m",
+                    "memory": "128Mi"
+                   }
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "kubernetes_network_policy_v1.api",
+   "type": "kubernetes_network_policy_v1",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "spec": [
+      {
+       "egress": [
+        {
+         "to": [
+          {
+           "ip_block": [
+            {
+             "cidr": "10.0.0.5/32"
+            }
+           ]
+          }
+         ]
+        }
+       ],
+       "ingress": [
+        {
+         "ports": [
+          {
+           "port": "8000"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "kubernetes_service_v1.app",
+   "type": "kubernetes_service_v1",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": "studyroom-api"
+      }
+     ],
+     "spec": [
+      {
+       "type": "NodePort"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "kubernetes_service_v1.redis[0]",
+   "type": "kubernetes_service_v1",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": "studyroom-redis"
+      }
+     ],
+     "spec": [
+      {
+       "type": "ClusterIP"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "helm_release.kps[0]",
+   "type": "helm_release",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "kps",
+     "version": "65.1.1"
+    }
+   }
+  },
+  {
+   "address": "cloudstack_ssh_keypair.k8s",
+   "type": "cloudstack_ssh_keypair",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": null,
+    "after": null
+   }
+  }
+ ]
+}

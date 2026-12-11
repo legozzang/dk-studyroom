@@ -1,0 +1,31 @@
+# 로컬 개발·검증용 (클러스터 배포와 무관). 비밀번호는 로컬 전용 더미 값이다.
+# DB는 운영 DB VM(Ubuntu 24.04 패키지 MariaDB 10.11)과 같은 메이저 버전을 쓴다(개발·운영 일치).
+# 이미지는 패치 버전 태그 + 다이제스트로 고정한다(CLAUDE.md 7번).
+services:
+  db:
+    image: mariadb:10.11@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+    environment:
+      MARIADB_ROOT_PASSWORD: local-only-root
+      MARIADB_DATABASE: studyroom
+      MARIADB_USER: studyroom
+      MARIADB_PASSWORD: local-only-pass
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      retries: 20
+  redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+  app:
+    build: .
+    image: dk-studyroom:1.1.0-local
+    ports: ["8000:8000"]
+    environment:
+      DB_HOST: db
+      DB_PASSWORD: local-only-pass
+      REDIS_HOST: redis
+      DEGRADED_MODE: "${DEGRADED_MODE:-true}"
+      CACHE_TTL: "${CACHE_TTL:-30}"
+    depends_on:
+      db:
+        condition: service_healthy

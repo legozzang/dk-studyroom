@@ -1,0 +1,20 @@
+[PASS] readyz 200 (초기화 완료) 
+[PASS] healthz 200 
+[PASS] 서버 날짜 = KST 오늘 server=2026-12-11 kst=2026-12-11
+[PASS] 방 목록 10개 status=200
+[PASS] 방 목록 두 번째 조회는 캐시 HIT X-Cache=HIT
+[PASS] 빈 방 조회 200 + 캐시 HIT X-Cache=HIT
+[PASS] 예약 201 room=5 date=2026-12-18 slot=21
+[PASS] 중복 예약 409 (UNIQUE 제약) status=409
+[PASS] 예약 후 캐시 무효화: 해당 칸 예약됨 X-Cache=MISS
+[PASS] 없는 방 404 status=404
+[PASS] 운영 시간 밖 slot 422 status=422
+[PASS] 어제 날짜 422 status=422
+[PASS] 15일 뒤 422 status=422
+[PASS] 오늘 지난 시각 422 now=15:47 status=422
+[PASS] 내 예약 목록에 포함 count=1
+[PASS] 다른 사용자 취소 404 status=404
+[PASS] 본인 취소 204 status=204
+[PASS] 지표 노출(http_request_duration_seconds, cache_requests_total) 
+
+결과: 18/18 통과

@@ -1,0 +1,27 @@
+### conftest test --namespace plan -p plan testdata/plan-good.json
+
+12 tests, 12 passed, 0 warnings, 0 failures, 0 exceptions
+exit=0
+
+### conftest test --namespace plan -p plan testdata/plan-bad.json
+FAIL - testdata/plan-bad.json - plan - P1 cloudstack_kubernetes_cluster.k8s: size 3가 상한 2를 넘는다
+FAIL - testdata/plan-bad.json - plan - P1 cloudstack_kubernetes_cluster.k8s: 노드 오퍼링 Large는 허용 목록(Small, Medium) 밖이다
+FAIL - testdata/plan-bad.json - plan - P1 cloudstack_kubernetes_cluster.k8s: 오토스케일링 max_size 4가 상한 2를 넘는다
+FAIL - testdata/plan-bad.json - plan - P1 cloudstack_kubernetes_cluster.k8s: 컨트롤 노드 3대는 한도를 넘는다
+FAIL - testdata/plan-bad.json - plan - P2 cloudstack_instance.db: 필수 태그 누락 ["env", "owner"]
+FAIL - testdata/plan-bad.json - plan - P3 kubernetes_deployment_v1.app/web: latest 태그 금지 (nginx:latest)
+FAIL - testdata/plan-bad.json - plan - P3 kubernetes_deployment_v1.app/web: resources.limits(cpu, memory)가 없다
+FAIL - testdata/plan-bad.json - plan - P3 kubernetes_deployment_v1.app/web: 이미지가 태그+다이제스트 형식이 아니다 (nginx:latest)
+FAIL - testdata/plan-bad.json - plan - P4 kubernetes_network_policy_v1.open: ip_block 0.0.0.0/0 금지
+FAIL - testdata/plan-bad.json - plan - P5 kubernetes_service_v1.prom: NodePort 노출은 {"studyroom-api"}만 허용한다 (prometheus)
+FAIL - testdata/plan-bad.json - plan - P6 helm_release.unpinned: 차트 version이 고정되지 않았다
+
+12 tests, 1 passed, 0 warnings, 11 failures, 0 exceptions
+exit=1
+
+### conftest test --namespace plan -p plan testdata/plan-night-drift.json
+WARN - testdata/plan-night-drift.json - plan - W1 cloudstack_kubernetes_cluster.k8s: 오토스케일링 중인 클러스터의 size 1 -> 2 변경. 오토스케일러가 줄인 상태(야간)일 수 있다. 의도한 변경인지 확인하라
+
+12 tests, 11 passed, 1 warning, 0 failures, 0 exceptions
+exit=0
+

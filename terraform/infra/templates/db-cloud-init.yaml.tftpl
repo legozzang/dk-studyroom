@@ -1,0 +1,92 @@
+#cloud-config
+# DB VM: MariaDB + 방화벽(ufw) + 15분 주기 로컬 백업 + node_exporter(관측). 비밀번호 SSH 로그인은 끈다(키만 허용).
+# 방화벽 원칙(7주차 최소 권한, 6주차 Shared Network 비격리):
+#   22   ← 관리자 VPN 대역만 (클러스터 노드는 DB VM에 SSH할 일이 없다)
+#   3306 ← 클러스터 노드(또는 Shared Network 대역)만
+#   9100 ← 같은 대역만 (Prometheus 수집. node_exporter는 인증이 없으므로 외부 노출 금지)
+ssh_pwauth: false
+users:
+  - name: ubuntu
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - ${ssh_public_key}
+package_update: true
+packages:
+  - mariadb-server
+  - ufw
+  - prometheus-node-exporter
+write_files:
+  - path: /etc/mysql/mariadb.conf.d/60-studyroom.cnf
+    content: |
+      [mysqld]
+      bind-address = 0.0.0.0
+      max_connections = 200
+      innodb_buffer_pool_size = 1G
+      # 운영·감사용: 느린 쿼리 기록(1초 이상)
+      slow_query_log = 1
+      long_query_time = 1
+  - path: /root/init-db.sql
+    permissions: "0600"
+    content: |
+      CREATE DATABASE IF NOT EXISTS ${db_name} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+      CREATE USER IF NOT EXISTS '${db_user}'@'${db_host_pattern}' IDENTIFIED BY '${db_password}';
+      GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, INDEX, ALTER, REFERENCES ON ${db_name}.* TO '${db_user}'@'${db_host_pattern}';
+      FLUSH PRIVILEGES;
+  - path: /usr/local/bin/studyroom-backup.sh
+    permissions: "0750"
+    content: |
+      #!/bin/bash
+      # 로컬 백업: 덤프 + sha256 + 메타(행 수, 마지막 행 시각). PC로의 오프사이트 복사는 scripts/backup-pull.sh
+      # 성공 시각을 node_exporter textfile 지표로 남겨 "백업 최신성"(RPO 위험)을 Prometheus가 알림으로 감시한다.
+      set -euo pipefail
+      DIR=/var/backups/studyroom
+      TEXTFILE_DIR=/var/lib/prometheus/node-exporter
+      STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+      NAME=studyroom-$STAMP.sql.gz
+      mkdir -p $DIR && cd $DIR
+      mysqldump --single-transaction --routines --databases ${db_name} | gzip > $NAME
+      sha256sum $NAME > $NAME.sha256
+      ROWS=$(mysql -N -e "SELECT COUNT(*) FROM ${db_name}.reservations" 2>/dev/null || echo 0)
+      LAST=$(mysql -N -e "SELECT IFNULL(MAX(created_at),'none') FROM ${db_name}.reservations" 2>/dev/null || echo none)
+      printf 'rows=%s\nlast_row_time=%s\nbackup_utc=%s\n' "$ROWS" "$LAST" "$STAMP" > $NAME.meta
+      chmod 640 $NAME $NAME.sha256 $NAME.meta
+      # 보존: 2일(비용 효율: 디스크 20GB 안에서 유지)
+      find $DIR -name 'studyroom-*' -mmin +2880 -delete
+      if [ -d $TEXTFILE_DIR ]; then
+        TMP=$TEXTFILE_DIR/studyroom_backup.prom.$$
+        {
+          echo '# HELP studyroom_backup_last_success_timestamp_seconds 마지막 백업 성공 시각(unix time)'
+          echo '# TYPE studyroom_backup_last_success_timestamp_seconds gauge'
+          echo "studyroom_backup_last_success_timestamp_seconds $(date +%s)"
+          echo '# HELP studyroom_backup_size_bytes 마지막 백업 파일 크기'
+          echo '# TYPE studyroom_backup_size_bytes gauge'
+          echo "studyroom_backup_size_bytes $(stat -c %s $NAME)"
+          echo '# HELP studyroom_backup_rows 마지막 백업의 reservations 행 수'
+          echo '# TYPE studyroom_backup_rows gauge'
+          echo "studyroom_backup_rows $ROWS"
+        } > $TMP
+        chmod 644 $TMP && mv $TMP $TEXTFILE_DIR/studyroom_backup.prom
+      fi
+      logger -t studyroom-backup "ok $NAME rows=$ROWS"
+  - path: /etc/cron.d/studyroom-backup
+    content: |
+      */${backup_interval_min} * * * * root /usr/local/bin/studyroom-backup.sh
+runcmd:
+  - systemctl enable --now mariadb
+  - systemctl restart mariadb
+  - mysql < /root/init-db.sql && shred -u /root/init-db.sql
+  - mkdir -p /var/lib/prometheus/node-exporter
+  - echo 'ARGS="--collector.textfile.directory=/var/lib/prometheus/node-exporter"' > /etc/default/prometheus-node-exporter
+  - systemctl enable prometheus-node-exporter && systemctl restart prometheus-node-exporter
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow from ${admin_cidr} to any port 22 proto tcp
+%{ for c in db_client_cidrs ~}
+  - ufw allow from ${c} to any port 3306 proto tcp
+  - ufw allow from ${c} to any port 9100 proto tcp
+%{ endfor ~}
+  - ufw --force enable
+  - mkdir -p /var/backups/studyroom && chmod 750 /var/backups/studyroom
+  - /usr/local/bin/studyroom-backup.sh

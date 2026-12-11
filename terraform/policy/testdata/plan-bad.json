@@ -1,0 +1,140 @@
+{
+ "format_version": "1.2",
+ "resource_changes": [
+  {
+   "address": "cloudstack_kubernetes_cluster.k8s",
+   "type": "cloudstack_kubernetes_cluster",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "size": 3,
+     "autoscaling_enabled": true,
+     "min_size": 1,
+     "max_size": 4,
+     "service_offering": "Large",
+     "control_nodes_size": 3
+    }
+   }
+  },
+  {
+   "address": "cloudstack_instance.db",
+   "type": "cloudstack_instance",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "db-x",
+     "tags": {
+      "project": "dk-studyroom"
+     }
+    }
+   }
+  },
+  {
+   "address": "kubernetes_deployment_v1.app",
+   "type": "kubernetes_deployment_v1",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": "web"
+      }
+     ],
+     "spec": [
+      {
+       "template": [
+        {
+         "spec": [
+          {
+           "container": [
+            {
+             "name": "web",
+             "image": "nginx:latest",
+             "resources": []
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "kubernetes_network_policy_v1.open",
+   "type": "kubernetes_network_policy_v1",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "spec": [
+      {
+       "ingress": [
+        {
+         "from": [
+          {
+           "ip_block": [
+            {
+             "cidr": "0.0.0.0/0"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "kubernetes_service_v1.prom",
+   "type": "kubernetes_service_v1",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "metadata": [
+      {
+       "name": "prometheus"
+      }
+     ],
+     "spec": [
+      {
+       "type": "NodePort"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "address": "helm_release.unpinned",
+   "type": "helm_release",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "x",
+     "version": ""
+    }
+   }
+  }
+ ]
+}

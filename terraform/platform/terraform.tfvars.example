@@ -1,0 +1,14 @@
+# cp terraform.tfvars.example terraform.tfvars 후 값을 채운다(.gitignore 대상).
+# 이미지는 버전 태그 + 다이제스트. docker push 출력의 "digest: sha256:..." 또는
+#   docker buildx imagetools inspect docker.io/<ID>/dk-studyroom:1.1.0 --format '{{.Manifest.Digest}}'
+app_image              = "docker.io/<DOCKERHUB_ID>/dk-studyroom:1.1.0@sha256:<64자리 다이제스트>"
+grafana_admin_password = "<RANDOM_PASSWORD>"
+
+# kubeconfig_path            = "~/.kube/studyroom.config"
+# enable_redis               = true    # false로 두면 캐시 없는 기준선 측정
+# degraded_mode              = true    # false로 두면 DB 장애 시 개선 전 동작(S1-b 비교)
+# app_min_replicas           = 2
+# app_max_replicas           = 6
+# expose_prometheus_nodeport = false   # 측정 기간에만 true(인증 없는 UI라 기본은 port-forward)
+# night_schedule             = "0 1 * * *"
+# day_schedule               = "0 7 * * *"

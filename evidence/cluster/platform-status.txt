@@ -1,0 +1,18 @@
+NAME                                  READY   STATUS    RESTARTS   AGE
+pod/studyroom-api-869c688d7b-2q5kx    1/1     Running   0          2m16s
+pod/studyroom-api-869c688d7b-wmh8n    1/1     Running   0          2m16s
+pod/studyroom-redis-b54b4f988-2jbgl   1/1     Running   0          2m16s
+
+NAME                              READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/studyroom-api     2/2     2            2           2m16s
+deployment.apps/studyroom-redis   1/1     1            1           2m16s
+
+NAME                                                REFERENCE                  TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+horizontalpodautoscaler.autoscaling/studyroom-api   Deployment/studyroom-api   cpu: 4%/60%   2         6         2          110s
+
+NAME                      TYPE        CLUSTER-IP       EXTERNAL-IP   PORT(S)        AGE
+service/studyroom-api     NodePort    <cluster-ip>     <none>        80:30080/TCP   27m
+service/studyroom-redis   ClusterIP   <cluster-ip>     <none>        6379/TCP       27m
+
+NAME                                       MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+poddisruptionbudget.policy/studyroom-api   N/A             1                 1                     27m
