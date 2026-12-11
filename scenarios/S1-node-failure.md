@@ -10,7 +10,7 @@
 | 상황 | 시험 기간 평일 오전, 워커 VM 1대가 멈춘다(하이퍼바이저 장애·OOM 등을 콘솔 "정지"로 재현) |
 | 사용자 영향(개선 전 예상) | 워커가 1대뿐이라 앱·Redis가 모두 그 노드에 있다 → **전면 중단**, VM을 다시 켤 때까지 계속 |
 | 대응 목표 | ① 클라이언트 측 연속 실패 ≤ 60초(살아 있는 진입점 기준) ② 데이터 손실 0(DB는 클러스터 밖) ③ 5분 안에 정상 용량(파드 2개) 복구 ④ 사람 개입 없이 완화 |
-| 오류 예산 관점 | SLO 99.5%/30일 = 216분. 개선 전에는 VM 재시작(수 분~수십 분)만큼 소진, 개선 후 1분 이내 |
+| 오류 예산 관점 | 99.5%/30일의 시간 환산 예산은 216분(균일 요청 가정). 장애 구간의 요청 성공률과 연속 실패 시간을 각각 기록한다 |
 
 ## 2. 개선 전후 구성
 
@@ -45,12 +45,13 @@ plan 확인: `size` 변경이 `~ update in-place`인지 본다. `-/+`(replace)�
 ## 3. 사전 준비 (측정 당일)
 ```bash
 export KUBECONFIG=~/.kube/studyroom.config
+mkdir -p evidence/s1
 kubectl get nodes -o wide                 # 워커 2대 Ready 확인(주간)
 kubectl -n studyroom get pods -o wide     # 앱 파드가 서로 다른 노드인지 확인
 # 터미널 1: 클라이언트 측 SLI (진입점 3개: 컨트롤 노드, 워커1, 워커2)
-scripts/probe.sh evidence/s1/after-probe.csv http://<CP_IP>:30080 http://<W1_IP>:30080 http://<W2_IP>:30080
+bash scripts/probe.sh evidence/s1/after-probe.csv http://<CP_IP>:30080 http://<W1_IP>:30080 http://<W2_IP>:30080
 # 터미널 2: 노드·파드 상태
-scripts/node-watch.sh evidence/s1/after-nodes.csv 5
+bash scripts/node-watch.sh evidence/s1/after-nodes.csv 5
 # 터미널 3: 이벤트
 kubectl -n studyroom get pods -o wide -w | tee evidence/s1/after-pods.log
 ```
@@ -64,7 +65,7 @@ kubectl -n studyroom get pods -o wide -w | tee evidence/s1/after-pods.log
 | 복구 | 대체 파드 Running·Ready → 파드 2개(정상 용량) | `mark.sh … recover` |
 | 원상 복구 | VM 다시 시작, 노드 Ready | `mark.sh … verify` |
 
-개선 전 측정은 `worker_size = 1` 상태에서 같은 절차로 `evidence/s1/before-*`에 남긴다(진입점은 컨트롤 노드와 워커1).
+개선 전 측정은 `node_autoscaling = false`, `worker_size = 1`로 같은 절차를 진행하고 `evidence/s1/before-*`에 남긴다. 두 시험에 같은 컨트롤 노드 진입점을 포함하고, 진입점 순번과 워커의 역할을 기록한다. 워커 수 외 다른 설정도 바꿨다면 변경 목록을 기재한다. 정지·재시작 이벤트, API 파드 배치와 Ready 복구 시각의 캡처를 남긴다.
 
 ## 5. 예상 동작과 측정 항목
 
@@ -77,13 +78,13 @@ kubectl -n studyroom get pods -o wide -w | tee evidence/s1/after-pods.log
 
 | 지표 | 개선 전 | 개선 후 | 출처 |
 |---|---|---|---|
-| 연속 실패 최장(살아 있는 진입점) | `[측정 필요]` | `[측정 필요]` (목표 ≤ 60초) | `python scripts/probe-summary.py evidence/s1/*-probe.csv` |
+| 연속 실패 최장(살아 있는 진입점) | `[측정 필요]` | `[측정 필요]` (목표 ≤ 60초) | `python scripts/probe-summary.py evidence/s1/before-probe.csv`, after 파일도 별도 실행 |
 | 장애 구간 가용성(probe 성공률) | `[측정 필요]` | `[측정 필요]` | 같은 출력 |
 | 감지까지(주입 → 첫 실패/NotReady) | `[측정 필요]` | `[측정 필요]` | timeline |
 | 완화까지(주입 → 실패 멈춤) | `[측정 필요]` | `[측정 필요]` | timeline + probe |
 | 정상 용량 복구(주입 → 파드 2개 Ready) | VM 재시작 후 `[측정 필요]` | `[측정 필요]` (목표 ≤ 5분) | pods.log |
-| 데이터 손실 | 0 (DB 밖) | 0 | 예약 행 수 비교 |
-| SLO 오류 예산 소진(분) | `[측정 필요]` | `[측정 필요]` | 다운타임 ÷ 216분 |
+| 데이터 손실 | `[측정 필요]` | `[측정 필요]` (목표 0건) | 같은 테스트 예약의 장애 전후 존재 여부 |
+| 시간 기준 오류 예산 소진율(%) | `[측정 필요]` | `[측정 필요]` | (다운타임 분 ÷ 216분) × 100 |
 
 ## 6. 포스트모템 (측정 후 완성)
 
@@ -101,6 +102,6 @@ kubectl -n studyroom get pods -o wide -w | tee evidence/s1/after-pods.log
 - 알림: `StudyroomNoReadyPods`(page), 오류 예산 빠른 소진(page)
 
 **남은 위험**
-- 컨트롤 플레인 1대(SPOF): 컨트롤 노드가 죽으면 새 스케줄링·오토스케일링이 멈춘다(이미 떠 있는 파드는 계속 동작). 한도(VM 4대) 때문에 수용.
+- 컨트롤 플레인 1대(SPOF): 컨트롤 노드가 죽으면 새 스케줄링·오토스케일링이 멈춘다(이미 떠 있는 파드는 계속 동작). 3대로 늘리면 주간 12 vCPU로 자원 한도(10 vCPU)를 넘어 수용(리포트 1.2).
 - 야간(01~07시)에는 워커 1대라 노드 장애 시 전면 중단 — 이용이 거의 없는 시간대의 오류 예산으로 수용(리포트 1.2 트레이드오프).
 - 진입점이 노드 IP라 사용자가 접속한 노드가 죽으면 그 사용자는 다른 IP로 바꿔야 한다(LoadBalancer 미지원, 11주차). 리포트 2.4 대안 비교 참고.
