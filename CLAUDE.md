@@ -25,7 +25,10 @@ AI 에이전트(Claude Code 등)는 이 저장소에서 아래 규칙 안에서�
    - 관측 규칙 변경: `promtool check rules`·`test rules`(`tests/prometheus/rules_test.yaml`)
    - 스크립트 변경: shellcheck `-x -S warning`
    - 측정값은 지어내지 않는다. 측정 전 칸은 `[측정 필요]`로 둔다.
-4. 한도: 학생 한도는 Medium(2 vCPU/4 GiB) VM 3대(증설 요청 시 4대). 이를 넘는 설계를 제안하지 않는다.
+4. 한도: 이 프로젝트가 쓸 수 있는 자원은 **10 vCPU, 20 GiB RAM, 인스턴스 16대, 주 저장소 180 GiB**다(2026-12-11 Solid Cloud 대시보드 기준).
+   - 산정: 현재 사용분(Medium 2 vCPU/4 GiB × 3대 = 컨트롤 1 + 워커 1 + DB 1 → 6 vCPU, 12 GiB, 인스턴스 3, 루트 디스크 60 GiB) + 계정 잔여(4 vCPU, 8 GiB, 인스턴스 13, 주 저장소 120 GiB).
+   - 계정 전체 한도(24 vCPU/48 GiB)의 나머지는 다른 실습 자원(W11 클러스터 등)이 쓰고 있으므로 설계에 넣지 않는다.
+   - 실질 제약은 vCPU다: Medium VM을 2대까지만 더 만들 수 있다. 오토스케일링으로 워커가 2대가 되면(+2 vCPU, 4 GiB) 남는 여유는 2 vCPU·4 GiB(Medium 1대분)뿐이다.
 5. 0.0.0.0/0 인바운드 금지(SSH, DB). 컨테이너는 non-root, 리소스 requests/limits 필수.
 6. AI가 틀린 사례와 검증 방법은 `ai-log.md`에 바로 기록한다.
 7. 이미지·도구는 항상 버전 태그를 명시한다(사용자 지침). `:latest`와 태그 생략 금지 — 배포 이미지, 로컬 측정 도구(`docker run`), CI 러너(`runs-on`) 모두 해당. 서드파티 배포 이미지는 가능하면 다이제스트까지 고정한다.

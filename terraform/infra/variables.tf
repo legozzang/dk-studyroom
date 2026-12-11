@@ -75,7 +75,7 @@ variable "worker_size" {
 
   validation {
     condition     = var.worker_size >= 1 && var.worker_size <= 2
-    error_message = "worker_size는 1~2다(학생 한도)."
+    error_message = "worker_size는 1~2다(비용 상한·자원 한도)."
   }
 }
 
@@ -102,13 +102,13 @@ variable "node_min_size" {
 }
 
 variable "node_max_size" {
-  description = "오토스케일링 최대 워커 수(주간). 학생 한도(증설 시 VM 4대 = 컨트롤 1 + 워커 2 + DB 1)를 넘지 않는다"
+  description = "오토스케일링 최대 워커 수(주간). 2면 컨트롤 1 + 워커 2 + DB 1 = Medium 4대(8 vCPU)로 자원 한도(10 vCPU) 안이다. 3 이상은 비용 상한(정책 R5·P1)"
   type        = number
   default     = 2
 
   validation {
     condition     = var.node_max_size >= 1 && var.node_max_size <= 2
-    error_message = "node_max_size는 1~2다(학생 한도)."
+    error_message = "node_max_size는 1~2다(비용 상한·자원 한도)."
   }
 }
 
