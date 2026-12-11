@@ -4,7 +4,7 @@
 
 - 우선순위: **1순위 비용 효율 / 2순위 가용성**
 - 환경: Solid Cloud(Apache CloudStack) · CKS 쿠버네티스 1.32 · Terraform
-- 리포트: [`docs/REPORT.md`](docs/REPORT.md) / `docs/REPORT.pdf`
+- 보고서 초안·도식·기존 증빙은 저장소 밖의 `../기말과제_참고자료/`에 보관한다. 최종 보고서는 아래 측정과 검증을 마친 뒤 작성한다.
 - GitHub: `[공개 저장소 주소 기입 — 공개 전 scripts/package.sh의 gitleaks 결과 확인]`
 - 시연 영상: `[링크 기입(선택)]`
 
@@ -20,21 +20,23 @@
 노드 수: CKS 오토스케일링 워커 1~2 — 06:30 노드 예약 파드로 2대 확보, 07:00 HPA 최소 2, 01:00 최소 1·예약 해제 → 야간 워커 1대
 관측: kube-prometheus-stack(Grafana :30030, Prometheus·Alertmanager는 port-forward) — SLO 기록 규칙, 번레이트 알림, 백업·디스크·비용 지표
 ```
-상세 도식(요청·배포·장애 대응 흐름)은 리포트 2장.
+상세 도식은 로컬 참고 폴더의 `docs/REPORT.md` 2장에서 확인할 수 있다.
 
 ## 주요 수치
+표의 기존 실측 로그는 로컬 참고 폴더의 `evidence/`에 있다. 새 측정 로그는 각 절차에 따라 저장소 안의 로컬 `evidence/`에 기록한다.
+
 | 항목 | 값 | 근거 |
 |---|---|---|
 | 기능 점검 | 18/18 (로컬, 클러스터) | `evidence/local/smoke-test.txt`, `evidence/cluster/smoke-test.txt` |
 | DB 정지 중 빈 방 조회 | 개선 전 0/20 → 후 20/20 (stale 응답, 로컬) | `evidence/local/degrade-summary.md` |
 | 이미지 취약점(수정판 있는 HIGH·CRITICAL) | 12 → 0 | `evidence/static/trivy-image-summary.md` |
 | Checkov | 실패 6 → 0 (통과 86, 사유 기재 skip 7) | `evidence/static/checkov-*.txt` |
-| Policy as Code | 실제 코드 196/196 통과, 위반 코드 11건 차단, plan fixture 위반 11건 차단 | `evidence/policy/` |
-| VM-시간(설계 계산) | 워커 2 고정 2,880 → 오토스케일 2,700/월 (-6.2%) | `scripts/cost-report.py plan` |
+| Policy as Code | HCL 210/210 통과, HCL 위반 12건·plan fixture 위반 11건 검출 | `evidence/policy/` |
+| VM-시간(설계 계산) | 워커 2대 고정 2,880/월 → 하루 6시간 동안 1대로 운영한다고 가정하면 2,700/월 (-6.25%) | `scripts/cost-report.py plan` |
 | 피크 RPS · p95 · 캐시 히트율 | `[측정 필요]` | `evidence/load/` |
 | 노드 장애 연속 실패 · 복구 시간 | `[측정 필요]` | `scenarios/S1-node-failure.md` |
 | RPO · RTO | `[측정 필요]` (목표 15분 · 30분) | `scenarios/S1b-db-failure.md` |
-| 월 비용 · 사용자당 비용 | 2,700 × 단가 / 3,000명 — `[단가 기입]` | 리포트 7장 |
+| 월 비용 · 사용자당 비용(설계 계산) | 140.40 USD/월 · 0.0468 USD/명 (비교 단가 AWS t3.medium 서울 0.052 USD/시간) | `scripts/cost-report.py plan`, `scenarios/S6-cost.md` |
 
 ## 디렉터리
 | 경로 | 내용 |
@@ -45,16 +47,17 @@
 | `terraform/policy` | Conftest 정책: HCL(`studyroom.rego`), plan JSON(`plan/plan.rego`), 위반 시험 데이터(`testdata/`) |
 | `tests/smoke` | 기능 점검 18항목, DB 장애 개선 전후 비교 |
 | `tests/prometheus` | SLO 알림 규칙 단위 시험(promtool) |
-| `tests/k6` | 부하 테스트(smoke·peak·stress) |
+| `tests/k6` | 부하 테스트(smoke·peak·capacity) — `scripts/load-test.sh`로 실행 |
 | `scripts/` | 아래 표 |
 | `scenarios/` | S1 노드 장애, S1-b DB 장애, S5 긴급 취약점, S6 비용 |
-| `evidence/` | 원시 출력·캡처(IP·키 가림) |
+| `evidence/` | 새 원시 출력·마스킹한 캡처를 기록하는 로컬 폴더(Git 제외) |
 | `.github/workflows` | push마다 점검(아래), apply 없음 |
 
 | 스크립트 | 용도 |
 |---|---|
 | `get-kubeconfig.sh` | kubeconfig를 저장소 밖(`~/.kube`, 600)에 받기 |
 | `policy-plan.sh <infra\|platform>` | plan → JSON(저장소 밖 임시) → Conftest plan 정책. 통과해야 사람이 `apply tfplan` |
+| `load-test.sh <smoke\|peak\|capacity> <주소> [label]` | k6 부하 테스트 + 같은 시각 자원 사용률 기록(병목 근거). 구간별 RPS·p95·SLO 판정 표 생성 |
 | `probe.sh` · `probe-summary.py` | 1초 간격 클라이언트 측 SLI 기록 · 가용성·실패 구간 요약 |
 | `mark.sh` | 타임라인 기록(UTC·KST) |
 | `node-watch.sh` | 워커 수·Pending 파드·HPA 최소값 기록(S6) |
@@ -62,7 +65,7 @@
 | `cost-report.py` | VM-시간·월 비용·사용자당 비용(설계 계산/실측) |
 | `lock-deps.sh` | Python 의존성 해시 고정 |
 | `extract-rules.py` | Helm 값에서 알림 규칙 추출(promtool 시험용) |
-| `package.sh` | gitleaks 검사 후 커밋된 파일만 제출용 zip으로 |
+| `package.sh <제출자료 폴더>` | 커밋된 코드와 로컬 최종 보고서·증빙을 검사해 제출용 ZIP 생성 |
 
 ## 재현 방법
 사전: VPN 연결, Terraform ≥ 1.5, kubectl, Docker, SSH 키
@@ -73,28 +76,30 @@ docker build -t <id>/dk-studyroom:1.1.0 app && docker push <id>/dk-studyroom:1.1
 # push 출력의 digest를 platform tfvars의 app_image에 "…:1.1.0@sha256:…"로 적는다
 
 # 1) VM 계층: 클러스터 + DB VM  (오토스케일링·DB 대역 옵션은 tfvars.example 주석 참고)
-cd terraform/infra
-cp terraform.tfvars.example terraform.tfvars   # 값 채우기(커밋 금지)
-terraform init
-../../scripts/policy-plan.sh infra             # plan + 정책 검사
-terraform apply tfplan                         # 사람이 plan을 읽고 실행
+test -f terraform/infra/terraform.tfvars || cp terraform/infra/terraform.tfvars.example terraform/infra/terraform.tfvars
+# terraform/infra/terraform.tfvars에 실제 값을 입력한다.
+terraform -chdir=terraform/infra init
+bash scripts/policy-plan.sh infra
+terraform -chdir=terraform/infra apply tfplan  # 사람이 plan을 읽고 실행
 
 # 2) kubeconfig
-../../scripts/get-kubeconfig.sh <컨트롤 노드 IP>
+bash scripts/get-kubeconfig.sh '<컨트롤 노드 IP>'
 
 # 3) 클러스터 내부 계층
-cd ../platform
-cp terraform.tfvars.example terraform.tfvars
-terraform init && ../../scripts/policy-plan.sh platform && terraform apply tfplan
+test -f terraform/platform/terraform.tfvars || cp terraform/platform/terraform.tfvars.example terraform/platform/terraform.tfvars
+# terraform/platform/terraform.tfvars에 실제 값을 입력한다.
+terraform -chdir=terraform/platform init
+bash scripts/policy-plan.sh platform
+terraform -chdir=terraform/platform apply tfplan
 
 # 4) 확인
-python -I ../../tests/smoke/smoke_test.py http://<노드 IP>:30080     # 18/18
-terraform output monitoring_access   # Grafana 주소, Prometheus·Alertmanager port-forward 명령
+python -I tests/smoke/smoke_test.py 'http://<노드 IP>:30080'     # 18/18
+terraform -chdir=terraform/platform output monitoring_access
 
 # 정리 (역순)
 terraform -chdir=terraform/platform destroy && terraform -chdir=terraform/infra destroy
 ```
-노드 오토스케일링 모드에서는 **주간(워커 2대일 때)** plan·apply한다. 야간 plan의 `size 1 -> 2`는 정책 W1이 경고로 알려 준다(리포트 5.3).
+노드 오토스케일링 모드에서는 **주간(워커 2대일 때)** plan·apply한다. 야간 plan의 `size 1 -> 2`는 `terraform/policy/plan/plan.rego`의 W1이 경고로 알려 준다.
 
 로컬(클러스터 없이):
 ```bash
@@ -116,8 +121,20 @@ docker save dk-studyroom:1.1.0-local -o app.tar && docker run --rm -v "$PWD:/in:
 ```
 Windows Git Bash에서는 `scripts/_docker.sh`가 경로 변환(`MSYS_NO_PATHCONV`, `cygpath`)을 처리한다.
 
+## 남은 작업
+
+1. LMS에서 마감일을 확인한다. 안내서 기준은 14주차 수업일 12:00(KST)이며, 당일 23:59까지 지각 제출 시 총점에서 20% 감점된다.
+2. Solid Cloud VPN에서 Terraform 검사와 실제 plan 정책 검사를 실행한다. 클러스터와 DB를 재생성하는 시험은 오프사이트 사본과 대상 자원을 확인한 뒤 진행한다. 기존 apply의 변경 없음 로그에 재생성 후 기능 점검 18/18과 소요 시간을 추가한다.
+3. S1 워커 정지를 개선 전후 같은 조건에서 재현해 타임라인, 진입점별 가용성, 연속 실패 시간과 용량 복구 시간을 남긴다. S5는 로컬 Trivy 재검증 증빙에 롤아웃 관측을 보완한다. 제출용 두 카드는 S1과 S5이며, S1-b는 같은 S1 카드의 DB 시험이다.
+4. 캐시 전후 k6 `peak`·`capacity`를 실행하고 p95·실패율·처리량·자원 사용률로 병목을 비교한다. Grafana의 관측 기간과 단기 SLI를 기록하고, DB 복원 시험에서 RPO·RTO와 잃은 행 수를 잰다.
+5. S6은 고정 2대 기준과 비교해 주·야간 1회 이상을 포함한 24시간 이상의 워커 VM 수와 상태를 기록한다. CloudStack에서 VM 생성·삭제 시각을 확인해 월 VM-시간과 사용자당 비용을 갱신한다.
+6. Checkov 결과와 각 클러스터 시험의 핵심 화면을 마스킹해 `evidence/`에 저장한다. 앞 단계가 끝나면 실제 증빙으로 최종 보고서를 작성하고 같은 Markdown을 PDF로 내보낸다. 시연 영상은 선택이다.
+
 ## 제출
+
+측정을 마친 뒤 저장소 옆에 `기말과제_제출자료/`를 만들고 `docs/REPORT.md`, `docs/REPORT.pdf`, 보고서에서 쓰는 `docs/figures/`, 마스킹한 `evidence/`를 넣는다. 기존 참고 자료와 새 측정 결과 중 보고서에 필요한 증빙을 여기에 모은다. 코드를 커밋한 뒤 저장소 루트에서 실행한다.
+
 ```bash
-scripts/package.sh     # 깨끗한 작업 트리 확인 → gitleaks(이력·압축 대상) → git archive로 ../32222871_유지훈_최종과제.zip
+bash scripts/package.sh '../기말과제_제출자료'
 ```
-`.terraform/`, `*.tfstate`, `terraform.tfvars`, `tfplan`, kubeconfig, 백업 덤프는 `.gitignore` 대상이라 압축에 들어가지 않는다. 반대로 커밋된 파일만 들어가므로 `docs/REPORT.pdf`와 `evidence/` 캡처는 커밋한 뒤 실행한다.
+스크립트는 커밋된 코드와 지정한 로컬 보고서·증빙을 임시 폴더에 모아 검사한다. 필수 파일 누락, 제외 경로 포함, 시크릿 검출 시 압축 생성이 중단된다. 마스킹한 이미지와 PDF는 육안으로 최종 확인하고, 생성된 `32222871_유지훈_최종과제.zip` 1개를 LMS에 업로드한다.

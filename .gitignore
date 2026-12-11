@@ -46,3 +46,9 @@ plan.json
 
 # k6 원시 결과(요약 수치만 evidence/load/에 옮긴다)
 tests/k6/out/
+
+# 과제 리포트와 증빙은 로컬에서 작성하고 제출할 때만 코드와 합친다.
+/docs/REPORT.md
+/docs/REPORT.pdf
+/docs/figures/
+/evidence/
