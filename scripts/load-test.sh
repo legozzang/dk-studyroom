@@ -35,7 +35,10 @@ OUT_DIR="$ROOT/tests/k6/out"
 RES_CSV="$OUT_DIR/$PROFILE-$LABEL-resources.csv"
 INTERVAL="${INTERVAL:-10}"
 NS=studyroom
-export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/studyroom.config}"
+# _docker.sh가 MSYS_NO_PATHCONV=1을 켜서 Git Bash가 /c/... 경로를 바꿔 주지 않는다.
+# 그대로 두면 Windows kubectl이 설정 파일을 못 찾아 localhost:8080으로 접속한다 → Windows 경로로 넘긴다.
+KUBECONFIG="$(host_path "${KUBECONFIG:-$HOME/.kube/studyroom.config}")"
+export KUBECONFIG
 mkdir -p "$OUT_DIR"
 
 K6_BASE="${K6_BASE_URL:-$BASE}"
