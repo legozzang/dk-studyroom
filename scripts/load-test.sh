@@ -88,8 +88,16 @@ observe() {
   done
 }
 
+# ---------- 사전 점검 ----------
+# Docker가 꺼져 있으면 k6 없이 자원 기록만 남고 "결과:" 안내가 출력돼 실패를 놓친다(재부팅 직후 실제로 겪음).
+docker info >/dev/null 2>&1 || { echo "Docker 엔진에 연결할 수 없다 — Docker Desktop을 켠 뒤 다시 실행"; exit 3; }
+if [ -n "${PROM_URL:-}" ] && ! curl -fsS -m 5 "$PROM_URL/-/ready" >/dev/null 2>&1; then
+  echo "PROM_URL($PROM_URL)에 연결할 수 없다 — port-forward를 확인한다(DB VM CPU 열이 비게 된다)"; exit 3
+fi
+START_MARK="$(mktemp)"
+
 OBS_PID=""
-cleanup() { [ -n "$OBS_PID" ] && kill "$OBS_PID" 2>/dev/null || true; }
+cleanup() { [ -n "$OBS_PID" ] && kill "$OBS_PID" 2>/dev/null || true; rm -f "$START_MARK"; }
 trap cleanup EXIT INT TERM
 
 if kubectl -n "$NS" get hpa studyroom-api >/dev/null 2>&1; then
@@ -113,6 +121,11 @@ RC=$?
 set -e
 
 echo
+if [ ! "$OUT_DIR/$PROFILE-$LABEL.md" -nt "$START_MARK" ]; then
+  echo "이번 실행의 결과 파일이 만들어지지 않았다(k6가 끝까지 돌지 않음). 위 오류를 확인한다."
+  [ "$RC" -ne 0 ] || RC=1
+  exit "$RC"
+fi
 echo "결과: tests/k6/out/$PROFILE-$LABEL.md (.json)${OBS_PID:+, $PROFILE-$LABEL-resources.csv}"
 echo "k6 종료 코드 $RC (99 = 임계값 미달, peak 프로필에서는 SLO 미충족 또는 부하 발생기 누락)"
 exit "$RC"
