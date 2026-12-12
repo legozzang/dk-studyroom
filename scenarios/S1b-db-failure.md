@@ -1,7 +1,7 @@
 # S1-b 장애 — DB VM 정지와 소실 (부분 장애 대응 + 백업 복원 RPO·RTO)
 
 > 상태: **앱 동작 개선은 로컬 실측 완료**(아래 3장) / 클러스터·VM 단위 측정 대기(`[측정 필요]`)
-> S1 카드("서버 일부가 멈춰 서비스가 흔들린다")의 두 번째 경우. 워커 증설 승인이 없어도 할 수 있는 시나리오다(VM 3대 안).
+> S1 카드("서버 일부가 멈춰 서비스가 흔들린다")의 두 번째 경우. 워커 수와 관계없이(워커 1대 고정 구성에서도) 할 수 있는 시나리오다.
 > 14주차 실습 Part B(백업 → DB 소실 → 복원, RPO·RTO 실측)를 이 서비스에 적용했다.
 
 ## 1. 상황 설정과 대응 목표
@@ -43,14 +43,22 @@
 ## 4. 클러스터 측정 절차 — 배포 후 수행
 
 ### A. DB VM 정지 (부분 장애)
+정상 상태에서 두 모드 모두 같은 테스트용 방과 날짜의 빈 방 조회를 한 번 성공시켜 stale 사본을 만든다. DB 정지 뒤 정상 캐시 TTL(클러스터 기본 30초)이 지난 시점부터 1분간 같은 경로를 관측한다. 두 시험의 로그 파일명과 UTC 시작·종료 시각을 구분한다.
+
 ```bash
-scripts/probe.sh evidence/s1b/probe.csv http://<노드IP>:30080 &       # 앱 전체 경로
-# 조회·예약을 섞은 부하(낮은 RPS)로 사용자 체감 측정
-docker run --rm -i -v "$PWD/tests/k6:/s" grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276 \
-  run -e BASE=http://<노드IP>:30080 -e PROFILE=smoke --summary-export /s/out/s1b.json /s/load.js &
-scripts/mark.sh evidence/s1b/timeline.csv inject "DB VM 정지(콘솔)"
-# … 3분 관찰: Grafana에서 StudyroomServingStale, StudyroomDBNodeDown, 가용성 SLI …
-scripts/mark.sh evidence/s1b/timeline.csv recover "DB VM 시작"
+base='http://<노드IP>:30080'
+path='/api/rooms/1/availability?date=<서버 기준 유효한 날짜>'
+label=after   # 개선 전은 before
+mkdir -p evidence/s1b
+curl --fail "$base$path"
+# 본인 DB VM을 정지하고 즉시 주입 시각 기록
+bash scripts/mark.sh "evidence/s1b/$label-timeline.csv" inject "DB VM 정지"
+# 다른 터미널에서 각각 실행. 정상 캐시 TTL 경과 후의 같은 구간을 요약한다.
+PROBE_PATH="$path" bash scripts/probe.sh "evidence/s1b/$label-availability.csv" "$base"
+PROBE_PATH=/ bash scripts/probe.sh "evidence/s1b/$label-screen.csv" "$base"
+# TTL 경과 후 curl -i로 조회 응답 상태와 X-Cache: STALE을 확인한다.
+# DB를 다시 시작하고 readyz 200 및 테스트 예약 성공이 확인되면 기록한다.
+bash scripts/mark.sh "evidence/s1b/$label-timeline.csv" recover "readyz 200, 예약 성공"
 ```
 개선 전 비교: platform tfvars에 `degraded_mode = false` → plan·apply(ConfigMap 체크섬이 바뀌어 파드가 롤링 재시작) 후 같은 절차 반복, 끝나면 `true`로 되돌린다.
 
@@ -60,7 +68,9 @@ scripts/backup-pull.sh <DB_IP> --every 15 --keep 96 &                  # 오프�
 # 예약 몇 건 추가(백업 뒤에 생긴 데이터 = 잃을 데이터) 후 사고 직전 행 수 기록
 ssh -i ~/.ssh/id_ed25519_final ubuntu@<DB_IP> "sudo mysql -N -e 'SELECT COUNT(*) FROM studyroom.reservations'"
 scripts/mark.sh evidence/s1b/timeline.csv T0 "DB VM 삭제·재생성 시작"
-terraform -chdir=terraform/infra apply -replace=cloudstack_instance.db   # 사람이 plan 확인 후 실행
+terraform -chdir=terraform/infra plan -replace=cloudstack_instance.db -out=tfplan
+# DB VM 교체 대상과 오프사이트 사본을 확인한 뒤 본인이 실행
+terraform -chdir=terraform/infra apply tfplan
 scripts/restore.sh <DB_IP> backups/studyroom-<최신>.sql.gz
 # 앱 /readyz 200 + 예약 1건 성공 시각 = T1 (db_ip_address를 고정하지 않았다면 platform apply도 이 사이에 포함)
 scripts/mark.sh evidence/s1b/timeline.csv T1 "readyz 200, 예약 성공"
@@ -69,7 +79,7 @@ scripts/rpo-rto.sh backups/studyroom-<최신>.sql.gz.meta <T0> <T1> <사고 직�
 
 | 지표 | 개선 전 | 개선 후 | 출처 |
 |---|---|---|---|
-| A. DB 정지 중 빈 방 조회 성공률 | `[측정 필요]` | `[측정 필요]` (목표 ≥ 99%) | k6 summary, probe |
+| A. DB 정지 중 빈 방 조회 성공률 | `[측정 필요]` | `[측정 필요]` (목표 ≥ 99%) | 조회 경로 probe 요약, STALE 응답 헤더 |
 | A. DB 정지 중 화면(/) 접근 | `[측정 필요]` | `[측정 필요]` | probe |
 | A. DB 복구 후 정상화까지 | `[측정 필요]` | `[측정 필요]` | timeline |
 | B. RPO (T0 − 마지막 백업) | — | `[측정 필요]` (목표 ≤ 15분) | rpo-rto.sh |
@@ -85,4 +95,4 @@ scripts/rpo-rto.sh backups/studyroom-<최신>.sql.gz.meta <T0> <T1> <사고 직�
 
 **재발 방지(적용)**: 위 2장 표. 알림: `StudyroomServingStale`, `StudyroomDBNodeDown`, `StudyroomBackupStale`, `StudyroomDBDiskHigh`(ticket), 예약 실패로 인한 오류 예산 소진(page).
 
-**남은 위험**: DB는 여전히 단일 VM(복제 없음). 복제(Primary-Replica)는 VM 1대가 더 필요해 한도(4대)를 넘는다 → 리포트 2.4 대안 비교. 전송 구간 암호화(DB TLS) 미적용 → 리포트 5.4.
+**남은 위험**: DB는 여전히 단일 VM(복제 없음). 복제(Primary-Replica)는 자원 한도(10 vCPU) 안에 들어가지만 상시 VM 1대가 늘어 VM-시간 +26.7%(2,700 → 3,420/월)라 비용(1순위) 때문에 택하지 않았다 → 리포트 2.4 대안 비교. 전송 구간 암호화(DB TLS) 미적용 → 리포트 5.4.

@@ -1,4 +1,5 @@
-# push·PR마다 코드 점검을 자동 실행한다. apply는 하지 않는다(사람이 VPN 안에서 plan → scripts/policy-plan.sh → apply).
+# push·PR마다 코드 점검을 실행하고, main에서 검사를 통과한 이미지를 Docker Hub에 발행한다.
+# Terraform 적용은 VPN에 접속한 사람이 scripts/policy-plan.sh로 계획을 검사한 뒤 실행한다.
 # 공급망 원칙(12주차 12-7): Action은 커밋 SHA로, 도구 이미지는 버전 태그 + 다이제스트로 고정한다(2026-03 trivy-action 태그 변조 사례).
 # 갱신: git ls-remote --tags https://github.com/<action> 으로 SHA 확인, docker image inspect로 RepoDigests 확인
 name: iac-check
@@ -85,11 +86,11 @@ jobs:
           # 개선 후: 빈 방 조회가 DB 없이도 모두 성공해야 한다
           grep -E '개선 후 .*\| availability \| 20/20 ' "$RUNNER_TEMP/degrade/degrade-summary.md"
 
-      - name: Trivy image (조치 가능한 CRITICAL이 있으면 실패, Docker 소켓 미마운트)
+      - name: Trivy image (수정 버전이 있는 HIGH·CRITICAL이 있으면 실패)
         run: |
           docker save dk-studyroom:1.1.0-local -o "$RUNNER_TEMP/app.tar"
           docker run --rm -v "$RUNNER_TEMP:/in:ro" "$TRIVY_IMAGE" image --input /in/app.tar \
-            --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
           docker run --rm -v "$RUNNER_TEMP:/in:ro" "$TRIVY_IMAGE" image --input /in/app.tar \
             --scanners vuln --severity HIGH --no-progress --exit-code 0
 
@@ -100,6 +101,16 @@ jobs:
       - if: always()
         working-directory: app
         run: docker compose down -v
+
+      - name: 검증한 이미지 보관
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studyroom-image
+          path: ${{ runner.temp }}/app.tar
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   observability:
     runs-on: ubuntu-24.04
@@ -122,3 +133,40 @@ jobs:
 
       - name: gitleaks (시크릿 스캔, 커밋 이력 포함)
         run: docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" git /repo --redact --verbose
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [terraform, app, observability, secrets]
+    runs-on: ubuntu-24.04
+    env:
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+    steps:
+      - name: 검증한 이미지 가져오기
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: studyroom-image
+          path: ${{ runner.temp }}/studyroom-image
+
+      - name: Docker Hub 로그인
+        shell: bash
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          : "${DOCKERHUB_USERNAME:?GitHub Actions 변수 DOCKERHUB_USERNAME을 설정하세요.}"
+          printf '%s\n' "${DOCKERHUB_TOKEN:?GitHub Actions 시크릿 DOCKERHUB_TOKEN을 설정하세요.}" \
+            | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: 이미지 발행 및 Terraform 배포 값 기록
+        shell: bash
+        run: |
+          image="docker.io/${DOCKERHUB_USERNAME}/dk-studyroom:sha-${GITHUB_SHA}"
+          docker image load -i "$RUNNER_TEMP/studyroom-image/app.tar"
+          docker image tag dk-studyroom:1.1.0-local "$image"
+          push_output=$(docker image push "$image")
+          printf '%s\n' "$push_output"
+          digest=$(sed -nE 's/^sha-[0-9a-f]+: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' <<< "$push_output")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo '발행 결과에서 이미지 다이제스트를 확인하지 못했습니다.' >&2
+            exit 1
+          fi
+          printf '### Terraform 배포 값\n\n~~~hcl\napp_image = "%s@%s"\n~~~\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"

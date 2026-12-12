@@ -1,2 +1,0 @@
-{"status":"ok","db":true,"redis":true,"init":true,"pod":"studyroom-api-869c688d7b-2q5kx"}
-HTTP 200

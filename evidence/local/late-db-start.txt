@@ -1,6 +1,0 @@
-# DB가 앱보다 늦게 뜨는 경우 (로컬 docker compose, 2026-12-11)
-# 목적: 개선 전에는 init_db가 lifespan을 막아(최대 약 150초) startup probe(60초)에 걸려 CrashLoopBackOff가 났다.
-# 개선 후: init_db를 백그라운드 재시도로 바꿈 → 프로세스는 즉시 응답, 초기화 전에는 readyz 503(트래픽 미수신)
-절차: docker compose stop db app → docker compose up -d --no-deps app → 8초 대기 → docker compose start db
-결과: DB 없이 8초 후 healthz=200 readyz=503 RestartCount=0(running) / DB 시작 후 5초 만에 readyz 200
-앱 로그: DB 연결 대기 (시도 1~3, 지수 백오프 1s→2s→4s) → DB 초기화 완료 (시도 4회)
