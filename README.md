@@ -35,7 +35,7 @@
 | VM-시간 | 설계 2,880 → 2,700/월(-6.25%, 6시간 가정) · **재현 실측 전환 시간 기준 약 2,720/월(-5.5%)**: 야간 축소 12분 48~58초, 주간 확장 2분 42초~3분 41초, 전환 중 실패 0 | `scenarios/S6-cost.md` 5.1 |
 | 피크 RPS · p95 · 캐시 히트율 | 100 RPS p95 28.1 ms(캐시 없음 45.9 ms), 오류 0% · SLO 충족 최대 800 RPS 이상(캐시 없음 400 이상, 둘 다 시험 상한) · 히트율 99.1% · 400 RPS에서 DB CPU 9.8% → 3.5% | `evidence/load/` |
 | 노드 장애 연속 실패 · 복구 시간 | 워커 1대: 360초 전면 중단, VM 재시작 후 복구 → 주간 2대: 최장 8초(완화 53초), 1분 33초 자동 복구, 손실 0 | `scenarios/S1-node-failure.md` |
-| RPO · RTO | `[측정 필요]` (목표 15분 · 30분) | `scenarios/S1b-db-failure.md` |
+| RPO · RTO | 전체 destroy → apply 재구축 실측: RPO 55초·잃은 행 3, RTO 실행 합계 약 10분 9초(사람 대기 제외, 연속 경과 49분), 재생성 후 18/18 (목표 15분 · 30분) | `scenarios/S1b-db-failure.md` 4.2 |
 | 월 비용 · 사용자당 비용 | 설계 140.40 USD · 0.0468 USD/명, 재현 기준 141.47 USD · 0.0472 USD/명 (비교 단가 AWS t3.medium 서울 0.052 USD/시간) | `scripts/cost-report.py plan`, `scenarios/S6-cost.md` |
 
 ## 디렉터리
