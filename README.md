@@ -5,7 +5,7 @@
 - 우선순위: **1순위 비용 효율 / 2순위 가용성**
 - 환경: Solid Cloud(Apache CloudStack) · CKS 쿠버네티스 1.32 · Terraform
 - 보고서 초안·도식·기존 증빙은 저장소 밖의 `../기말과제_참고자료/`에 보관한다. 최종 보고서는 아래 측정과 검증을 마친 뒤 작성한다.
-- GitHub: `[공개 저장소 주소 기입 — 공개 전 scripts/package.sh의 gitleaks 결과 확인]`
+- GitHub: https://github.com/legozzang/dk-studyroom
 - 시연 영상: `[링크 기입(선택)]`
 
 ## 구성
@@ -73,7 +73,7 @@
 ### GitHub Actions로 검증한 이미지 발행
 
 1. Docker Hub에 공개 저장소 `<사용자명>/dk-studyroom`을 준비한다. GitHub 저장소의 **Settings → Secrets and variables → Actions**에서 `DOCKERHUB_USERNAME`을 변수로, 해당 Docker Hub 저장소에 푸시할 수 있는 `DOCKERHUB_TOKEN`을 시크릿으로 등록한다.
-2. 이미지 변경이 `main`에 반영되면 `iac-check`가 `app/Dockerfile`로 빌드하고 스모크 테스트와 Trivy 검사를 실행한다. 모든 CI 작업을 통과하면 `publish`가 같은 이미지를 `docker.io/<사용자명>/dk-studyroom:sha-<커밋 SHA>`로 발행한다.
+2. 이미지 변경이 `main`에 반영되면 `iac-check`가 `app/Dockerfile`로 빌드하고 스모크 테스트와 Trivy 검사를 실행한다. 모든 CI 작업을 통과하면 `publish`가 같은 이미지를 `docker.io/<사용자명>/dk-studyroom:<앱 버전>-build.<Actions 실행 번호>`로 발행한다. 태그 예시는 `1.1.0-build.12`이며, 앱 버전은 빌드된 이미지의 `APP_VERSION`을 사용한다.
 3. 해당 Actions 실행의 **Summary**에서 `app_image` 값을 복사해 로컬 `terraform/platform/terraform.tfvars`에 반영한다. VPN에 연결해 `bash scripts/policy-plan.sh platform`을 실행하고, 계획을 검토한 뒤 `terraform -chdir=terraform/platform apply tfplan`으로 적용한다.
 4. `kubectl --kubeconfig "$HOME/.kube/studyroom.config" -n studyroom rollout status deployment/studyroom-api`로 업데이트를 확인한다.
 

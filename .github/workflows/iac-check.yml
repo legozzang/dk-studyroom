@@ -159,12 +159,18 @@ jobs:
       - name: 이미지 발행 및 Terraform 배포 값 기록
         shell: bash
         run: |
-          image="docker.io/${DOCKERHUB_USERNAME}/dk-studyroom:sha-${GITHUB_SHA}"
+          source_image=dk-studyroom:1.1.0-local
           docker image load -i "$RUNNER_TEMP/studyroom-image/app.tar"
-          docker image tag dk-studyroom:1.1.0-local "$image"
+          version=$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$source_image" | sed -n 's/^APP_VERSION=//p')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+            echo '검증 이미지의 APP_VERSION을 확인하세요.' >&2
+            exit 1
+          fi
+          image="docker.io/${DOCKERHUB_USERNAME}/dk-studyroom:${version}-build.${GITHUB_RUN_NUMBER}"
+          docker image tag "$source_image" "$image"
           push_output=$(docker image push "$image")
           printf '%s\n' "$push_output"
-          digest=$(sed -nE 's/^sha-[0-9a-f]+: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' <<< "$push_output")
+          digest=$(sed -nE 's/^[^[:space:]]+: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' <<< "$push_output")
           if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo '발행 결과에서 이미지 다이제스트를 확인하지 못했습니다.' >&2
             exit 1

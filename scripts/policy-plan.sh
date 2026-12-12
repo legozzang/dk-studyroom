@@ -15,8 +15,12 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 OUT="$ROOT/evidence/policy"; mkdir -p "$OUT"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 
-terraform -chdir="$ROOT/terraform/$STAGE" plan -input=false -out=tfplan
-terraform -chdir="$ROOT/terraform/$STAGE" show -json tfplan > "$TMP/plan.json"
+# Git Bash의 경로를 Windows Terraform 실행 파일에 넘기지 않는다.
+(
+  cd "$ROOT/terraform/$STAGE"
+  terraform plan -input=false -out=tfplan
+  terraform show -json tfplan > "$TMP/plan.json"
+)
 
 set +e
 docker run --rm -v "$(host_path "$TMP"):/in:ro" -v "$(host_path "$ROOT/terraform/policy"):/policy:ro" \
