@@ -70,6 +70,15 @@
 ## 재현 방법
 사전: VPN 연결, Terraform ≥ 1.5, kubectl, Docker, SSH 키
 
+### GitHub Actions로 검증한 이미지 발행
+
+1. Docker Hub에 공개 저장소 `<사용자명>/dk-studyroom`을 준비한다. GitHub 저장소의 **Settings → Secrets and variables → Actions**에서 `DOCKERHUB_USERNAME`을 변수로, 해당 Docker Hub 저장소에 푸시할 수 있는 `DOCKERHUB_TOKEN`을 시크릿으로 등록한다.
+2. 이미지 변경이 `main`에 반영되면 `iac-check`가 `app/Dockerfile`로 빌드하고 스모크 테스트와 Trivy 검사를 실행한다. 모든 CI 작업을 통과하면 `publish`가 같은 이미지를 `docker.io/<사용자명>/dk-studyroom:sha-<커밋 SHA>`로 발행한다.
+3. 해당 Actions 실행의 **Summary**에서 `app_image` 값을 복사해 로컬 `terraform/platform/terraform.tfvars`에 반영한다. VPN에 연결해 `bash scripts/policy-plan.sh platform`을 실행하고, 계획을 검토한 뒤 `terraform -chdir=terraform/platform apply tfplan`으로 적용한다.
+4. `kubectl --kubeconfig "$HOME/.kube/studyroom.config" -n studyroom rollout status deployment/studyroom-api`로 업데이트를 확인한다.
+
+### 수동 재현
+
 ```bash
 # 0) 앱 이미지 (Docker Hub 공개 저장소)
 docker build -t <id>/dk-studyroom:1.1.0 app && docker push <id>/dk-studyroom:1.1.0
