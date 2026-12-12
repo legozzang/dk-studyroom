@@ -201,7 +201,15 @@
 - 원인: AI가 쓴 `/readyz`는 `DEGRADED_MODE`에서도 응답 전에 DB 연결을 시험한다(`SELECT 1`, connect 3초·read 5초 제한). 결과와 관계없이 Ready로 답하도록 했지만, 답이 나오기 전에 readiness 프로브 제한 시간(2초)이 먼저 끝났다. 조회 경로도 DB 장애를 기억하지 않아, 요청마다 DB를 먼저 시도하고 실패한 뒤에야 stale 사본으로 응답했다.
 - 놓친 이유: 로컬 시험(`degrade_test.py`)은 DB **컨테이너**를 멈췄다. 그러면 연결이 즉시 거부되어(RST) 제한 시간이 드러나지 않는다. 클라우드에서 VM을 멈추면 패킷에 응답이 없어 제한 시간을 끝까지 기다린다. "멈춤"을 흉내 내는 방식이 실제 장애와 달랐다.
 - 확인 방법: Prometheus `kube_pod_status_ready`(Ready 파드 2 → 0 → 2), `up{job="db-node"}`, `ALERTS` 이력, 같은 경로를 10초 제한으로 다시 잰 지연(0.7~1.9초), readyz 코드와 프로브 설정(timeout 2초)을 대조했다.
-- 조치: 사용자에게 보고하고 앱 수정(readiness는 DB를 기다리지 않음 + DB 서킷 브레이커)을 제안했다.
+- 조치: 사용자에게 보고하고 앱 수정(readiness는 DB를 기다리지 않음 + DB 서킷 브레이커)을 제안했다. 사용자가 일정상 적용하지 않기로 결정 → S1b·리포트에 남은 위험으로 기록.
 - 교훈: 장애 주입은 실제 장애와 같은 **실패 방식**(거부인지, 무응답인지)으로 해야 한다. 프로브가 의존성을 검사하면 그 의존성의 제한 시간이 프로브 제한 시간보다 짧은지 확인한다.
+
+### 사례 25. 확인하지 않은 배치를 근거로 "컨트롤 Small은 모니터링 스택을 못 버틴다"고 씀
+- 상황: 리포트 7장의 비용 대안 거절 이유에 위 문장을 넣고, 메모리 사용률은 `[측정 필요]`로 남겼다.
+- 실제: destroy 전에 Prometheus로 재 보니 Prometheus·Alertmanager·Grafana·operator·kube-state-metrics가 모두 **워커**에 있었다. 컨트롤 노드에는 node-exporter(DaemonSet)뿐이고 메모리는 최대 약 1.55 GiB(40.5%)였다.
+- 원인: 파드가 어느 노드에 뜨는지 확인하지 않고 "컨트롤에 모니터링이 함께 있다"고 가정했다.
+- 확인 방법: `kubectl -n monitoring get pods -o wide`, `1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes`(`evidence/cluster/control-memory-backup.txt`).
+- 조치: 거절 이유를 실측에 맞게 고쳤다(Small 사양의 여유는 확인하지 않았고, 컨트롤 1대라 시험하지 않음).
+- 교훈: 거절 이유도 주장이다. 배치처럼 바로 확인할 수 있는 사실은 문장을 쓰기 전에 확인한다.
 
 <!-- 클러스터 배포·측정 중 발견되는 사례를 계속 추가한다 -->
