@@ -176,4 +176,12 @@
 - 조치: `load-test.sh`에 사전 점검을 추가했다. `docker info`가 실패하거나 `PROM_URL`이 응답하지 않으면 시작하지 않는다. 끝날 때 이번 실행의 결과 md가 시작 시각보다 새로 만들어졌는지 확인하고, 아니면 "결과 파일이 만들어지지 않았다"를 출력하고 0이 아닌 코드로 끝낸다.
 - 교훈: 재부팅·중단 뒤에는 상태(잠금·남은 데이터)뿐 아니라 도구가 의존하는 데몬도 다시 확인한다. 스크립트는 "끝까지 돌았다"를 산출물로 확인한 뒤에만 성공 안내를 출력한다.
 
+### 사례 22. 검색 범위에 상태 파일을 넣어 tfstate 내용을 출력함 (지침 1번 위반)
+
+- 상황(2026-12-12): SLI 기록 규칙의 정의를 찾으려고 AI가 `grep -rn … terraform/platform/`을 실행했다. 이 경로에 `terraform.tfstate`·`terraform.tfstate.backup`이 있어 Helm 릴리스 값(kube-prometheus-stack values)과 DB VM 내부 IP 1개가 출력됐다.
+- 원인: CLAUDE.md 1번은 tfstate를 읽거나 출력하지 않는다고 정했다. 그런데 AI가 "규칙 파일(values/kps-values.yaml)만 걸릴 것"이라고 가정하고 디렉터리 전체를 검색했다. `.gitignore`가 상태 파일을 커밋에서 빼 준다고 해서 로컬 검색에서도 빠지는 것은 아니다.
+- 영향: 출력은 AI 대화 안에만 남았다. 비밀번호는 `set_sensitive`라 상태 출력에 없었다. 파일·커밋·증빙에는 옮기지 않았다(IP는 증빙에서 가리는 대상).
+- 확인 방법: 출력에서 비밀번호·토큰 키가 없음을 확인했다. 이후 같은 정의는 `terraform/platform/values/kps-values.yaml`을 직접 지정해 읽는다.
+- 조치·교훈: terraform 디렉터리를 검색할 때는 `--exclude='*.tfstate*' --exclude='*.tfvars' --exclude-dir=.terraform`을 붙이거나 대상 파일을 직접 지정한다. 시크릿 규칙은 "커밋하지 않는다"뿐 아니라 "도구 출력에 나오지 않게 한다"까지 지켜야 한다.
+
 <!-- 클러스터 배포·측정 중 발견되는 사례를 계속 추가한다 -->
