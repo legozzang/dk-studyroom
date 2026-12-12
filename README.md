@@ -1,149 +1,250 @@
-# dk-studyroom — 학내 스터디룸 예약 서비스 인프라
+# dk-studyroom
 
-인프라 설계 및 구축 2026-2 최종 과제 · 32222871 유지훈
+[![iac-check](https://github.com/legozzang/dk-studyroom/actions/workflows/iac-check.yml/badge.svg)](https://github.com/legozzang/dk-studyroom/actions/workflows/iac-check.yml)
 
-- 우선순위: **1순위 비용 효율 / 2순위 가용성**
-- 환경: Solid Cloud(Apache CloudStack) · CKS 쿠버네티스 1.32 · Terraform
-- 보고서 초안·도식·기존 증빙은 저장소 밖의 `../기말과제_참고자료/`에 보관한다. 최종 보고서는 아래 측정과 검증을 마친 뒤 작성한다.
-- GitHub: https://github.com/legozzang/dk-studyroom
-- 시연 영상: `[링크 기입(선택)]`
+학내 스터디룸 예약 서비스를 **Apache CloudStack(Solid Cloud) 위 쿠버네티스**에 올리고, 인프라 전체를 Terraform으로 관리하는 프로젝트입니다.
+「인프라 설계 및 구축」(2026-2) 최종 과제로 만들었습니다.
 
-## 구성
+설계 우선순위는 **① 비용 효율 → ② 가용성** 순서입니다. 사람이 거의 없는 새벽에는 노드를 줄이고 낮에는 노드 1대가 죽어도 서비스가 이어지도록 하는 것이 핵심 목표이며, 그 결과를 실제 장애·부하 시험으로 측정했습니다.
+
+| | |
+|---|---|
+| 앱 | Python 3.12 · FastAPI · MariaDB 10.11 · Redis 7.4 |
+| 플랫폼 | CloudStack Kubernetes Service(CKS) · Kubernetes 1.32 · Calico |
+| IaC | Terraform(인프라 / 클러스터 내부 2계층) · Conftest 정책 · Checkov · Trivy |
+| 관측 | kube-prometheus-stack(Prometheus · Grafana · Alertmanager) · k6 |
+| CI | GitHub Actions — 정적 분석 · 기능 점검 · 이미지 스캔 · 시크릿 스캔 · 이미지 발행 |
+
+---
+
+## 목차
+
+1. [아키텍처](#아키텍처)
+2. [설계 결정](#설계-결정)
+3. [측정 결과](#측정-결과)
+4. [알려진 한계](#알려진-한계)
+5. [로컬에서 실행하기](#로컬에서-실행하기)
+6. [클라우드에 배포하기](#클라우드에-배포하기)
+7. [CI/CD](#cicd)
+8. [저장소 구조](#저장소-구조)
+9. [관련 문서](#관련-문서)
+
+---
+
+## 아키텍처
+
+```mermaid
+flowchart TB
+    user["재학생 브라우저"] -- "VPN" --> np["NodePort :30080<br/>(모든 노드에서 수신)"]
+
+    subgraph k8s["CKS 클러스터 · 워커 1~2대 (노드 오토스케일링)"]
+        np --> api["studyroom-api 파드 × 2~6<br/>HPA(CPU 60%) · PDB · 노드별 분산"]
+        api --> redis["Redis<br/>캐시 30초 + stale 사본 1시간"]
+        cron["CronJob<br/>01:00 축소 · 06:30 노드 확보 · 07:00 확장"] -.-> api
+        mon["kube-prometheus-stack<br/>SLO 기록 규칙 · 번레이트 알림"] -.-> api
+    end
+
+    api -- "3306 (NetworkPolicy로 이 경로만 허용)" --> db[("DB VM · MariaDB 10.11<br/>클러스터 밖 · ufw · 15분 백업")]
+    db -- "논리 백업" --> off["오프사이트 사본<br/>(운영자 PC)"]
 ```
-[재학생 브라우저] --VPN--> NodePort :30080 (모든 노드에서 수신, kube-proxy 분산)
-                              │
-           studyroom-api 파드 × 2~6 (HPA CPU 60%, 노드별 분산, PDB, 무중단 롤링)
-                 │  NetworkPolicy 기본 차단: Redis 6379, DB 3306(/32), DNS만
-        ┌────────┴─────────┐
-   Redis(캐시 30초 + stale 사본 1시간)     DB VM: MariaDB 10.11 (클러스터 밖, ufw, 15분 백업, node_exporter)
-                                                └─ scripts/backup-pull.sh → PC 오프사이트 사본
-노드 수: CKS 오토스케일링 워커 1~2 — 06:30 노드 예약 파드로 2대 확보, 07:00 HPA 최소 2, 01:00 최소 1·예약 해제 → 야간 워커 1대
-관측: kube-prometheus-stack(Grafana :30030, Prometheus·Alertmanager는 port-forward) — SLO 기록 규칙, 번레이트 알림, 백업·디스크·비용 지표
-```
-상세 도식은 로컬 참고 폴더의 `docs/REPORT.md` 2장에서 확인할 수 있다.
 
-## 주요 수치
-표의 기존 실측 로그는 로컬 참고 폴더의 `evidence/`에 있다. 새 측정 로그는 각 절차에 따라 저장소 안의 로컬 `evidence/`에 기록한다.
+**시간대별 노드 수**
 
-| 항목 | 값 | 근거 |
+| 시간 (KST) | 동작 | 워커 |
 |---|---|---|
-| 기능 점검 | 18/18 (로컬, 클러스터) | `evidence/local/smoke-test.txt`, `evidence/cluster/smoke-test.txt` |
-| DB 정지 중 빈 방 조회 | 개선 전 0/20 → 후 20/20 (stale 응답, 로컬) | `evidence/local/degrade-summary.md` |
-| 이미지 취약점(수정판 있는 HIGH·CRITICAL) | 12 → 0 | `evidence/static/trivy-image-summary.md` |
-| Checkov | 실패 6 → 0 (통과 86, 사유 기재 skip 7) | `evidence/static/checkov-*.txt` |
-| Policy as Code | HCL 210/210 통과, HCL 위반 12건·plan fixture 위반 11건 검출 | `evidence/policy/` |
-| VM-시간 | 설계 2,880 → 2,700/월(-6.25%, 6시간 가정) · **재현 실측 전환 시간 기준 약 2,720/월(-5.5%)**: 야간 축소 12분 48~58초, 주간 확장 2분 42초~3분 41초, 전환 중 실패 0 | `scenarios/S6-cost.md` 5.1 |
-| 피크 RPS · p95 · 캐시 히트율 | 100 RPS p95 28.1 ms(캐시 없음 45.9 ms), 오류 0% · SLO 충족 최대 800 RPS 이상(캐시 없음 400 이상, 둘 다 시험 상한) · 히트율 99.1% · 400 RPS에서 DB CPU 9.8% → 3.5% | `evidence/load/` |
-| 노드 장애 연속 실패 · 복구 시간 | 워커 1대: 360초 전면 중단, VM 재시작 후 복구 → 주간 2대: 최장 8초(완화 53초), 1분 33초 자동 복구, 손실 0 | `scenarios/S1-node-failure.md` |
-| RPO · RTO | 전체 destroy → apply 재구축 실측: RPO 55초·잃은 행 3, RTO 실행 합계 약 10분 9초(사람 대기 제외, 연속 경과 49분), 재생성 후 18/18 (목표 15분 · 30분) | `scenarios/S1b-db-failure.md` 4.2 |
-| 월 비용 · 사용자당 비용 | 설계 140.40 USD · 0.0468 USD/명, 재현 기준 141.47 USD · 0.0472 USD/명 (비교 단가 AWS t3.medium 서울 0.052 USD/시간) | `scripts/cost-report.py plan`, `scenarios/S6-cost.md` |
+| 01:00 | HPA 최소 파드 수 1, 노드 예약 파드 해제 → 오토스케일러가 축소 | 1대 |
+| 06:30 | 노드 예약 파드 배치 → 오토스케일러가 1대 추가 | 2대 |
+| 07:00 | HPA 최소 파드 수 2 (노드마다 1개씩 분산) | 2대 |
 
-## 디렉터리
-| 경로 | 내용 |
+노드 예약 파드는 우선순위가 낮은 자리 맡기용 파드입니다. 클러스터 오토스케일러는 Pending 파드가 생겨야 노드를 늘리므로, 이용자가 몰리기 전에 일부러 Pending을 만들어 출근 시간대 전에 2대를 확보합니다.
+
+## 설계 결정
+
+| 결정 | 이유 | 대가 |
+|---|---|---|
+| DB는 클러스터 밖 VM 1대 | 쿠버네티스 노드 장애나 클러스터 재생성과 데이터 수명을 분리한다. 백업·복원 절차가 단순하다. | DB VM 자체는 단일 장애점이다. |
+| DB 복제(이중화) 안 함 | 비용 1순위: VM-시간이 약 26.7% 늘어난다. 대신 15분 백업과 오프사이트 사본으로 RPO를 관리한다. | DB 장애 중에는 쓰기가 불가능하다. |
+| Redis 캐시 + stale 사본 | DB 부하를 줄이고, DB가 멈춰도 빈 방 조회는 1시간 이내의 마지막 값으로 응답한다(`DEGRADED_MODE`). | stale 응답은 최신이 아닐 수 있다(`X-Cache: STALE` 헤더로 표시). |
+| 노드 오토스케일링 1~2대 + 시간대 CronJob | 밤에는 1대로 비용을 줄이고 낮에는 노드 1대 장애를 견딘다. | 축소·확장 전환에 수 분이 걸린다. |
+| NetworkPolicy 기본 차단 | api 파드는 Redis 6379, DB 3306(/32), DNS로만 나갈 수 있다. | 새 의존성마다 정책을 추가해야 한다. |
+| plan을 정책으로 검사한 뒤 사람이 apply | `scripts/policy-plan.sh`가 plan JSON을 Conftest로 검사하고, 통과한 plan만 사람이 읽고 적용한다. CI는 apply 권한이 없다. | 배포에 사람 손이 필요하다. |
+| 모든 이미지·Action 고정 | 컨테이너 이미지는 `태그@sha256:다이제스트`, GitHub Action은 커밋 SHA로 고정한다(태그 변조 대응). | 갱신을 직접 해야 한다. |
+
+## 측정 결과
+
+모든 수치는 실제 클러스터 또는 로컬 스택에서 잰 값입니다. 장애 시나리오의 절차·타임라인·판정은 [`scenarios/`](scenarios/)에 있습니다. 원시 로그와 캡처는 IP 등 민감정보 때문에 저장소에 넣지 않았습니다.
+
+**가용성 (S1 · S1-b)**
+
+| 항목 | 개선 전 | 개선 후 |
+|---|---|---|
+| 워커 노드 1대 정지 | 워커 1대 고정: 360초 전면 중단, VM 재시작 후에야 복구 | 워커 2대: 실패 최장 8초(완화까지 53초), 1분 33초 만에 자동 복구, 데이터 손실 0 |
+| DB 정지 중 빈 방 조회 (로컬) | 0/20 | 20/20 (stale 응답) |
+| 전체 재구축 (`destroy` → `apply`) | — | RPO 55초(잃은 행 3), RTO 실행 시간 합계 약 10분 9초 · 재생성 후 기능 점검 18/18 (목표 RPO 15분 · RTO 30분) |
+
+**비용 (S6)**
+
+| 항목 | 값 |
 |---|---|
-| `app/` | FastAPI 앱, Dockerfile, 로컬 검증용 docker-compose, `requirements.in`(직접 의존성) → `requirements.txt`(해시 고정) |
-| `terraform/infra` | CKS 클러스터(노드 오토스케일링) + DB VM(cloud-init) |
-| `terraform/platform` | 앱·Redis·NetworkPolicy·HPA·PDB·노드 예약 파드·시간대별 CronJob·모니터링 |
-| `terraform/policy` | Conftest 정책: HCL(`studyroom.rego`), plan JSON(`plan/plan.rego`), 위반 시험 데이터(`testdata/`) |
-| `tests/smoke` | 기능 점검 18항목, DB 장애 개선 전후 비교 |
-| `tests/prometheus` | SLO 알림 규칙 단위 시험(promtool) |
-| `tests/k6` | 부하 테스트(smoke·peak·capacity) — `scripts/load-test.sh`로 실행 |
-| `scripts/` | 아래 표 |
-| `scenarios/` | S1 노드 장애, S1-b DB 장애, S5 긴급 취약점, S6 비용 |
-| `evidence/` | 새 원시 출력·마스킹한 캡처를 기록하는 로컬 폴더(Git 제외) |
-| `.github/workflows` | push마다 점검(아래), apply 없음 |
+| 월 VM-시간 | 고정 2대 기준 2,880 → 설계 2,700(−6.25%) → **실측 전환 시간 반영 약 2,720(−5.5%)** |
+| 전환 시간 | 야간 축소 12분 48~58초, 주간 확장 2분 42초~3분 41초, 전환 중 실패 요청 0 |
+| 월 비용 · 사용자당 | 약 141.47 USD · 0.0472 USD/명 (비교 단가: AWS t3.medium 서울 0.052 USD/시간) |
 
-| 스크립트 | 용도 |
+**성능 (k6)**
+
+| 항목 | 캐시 사용 | 캐시 없음 |
+|---|---|---|
+| 피크 100 RPS p95 | 28.1 ms | 45.9 ms |
+| SLO를 지킨 최대 부하 | 800 RPS 이상 (시험 상한) | 400 RPS 이상 (시험 상한) |
+| 400 RPS에서 DB CPU | 3.5% | 9.8% |
+
+캐시 적중률은 99.1%입니다. 시험한 범위에서는 병목에 닿지 않았고, 캐시의 효과는 응답 지연보다 **DB·앱 부하 감소**로 나타났습니다.
+
+**보안 · 품질**
+
+| 항목 | 결과 |
 |---|---|
-| `get-kubeconfig.sh` | kubeconfig를 저장소 밖(`~/.kube`, 600)에 받기 |
-| `policy-plan.sh <infra\|platform>` | plan → JSON(저장소 밖 임시) → Conftest plan 정책. 통과해야 사람이 `apply tfplan` |
-| `load-test.sh <smoke\|peak\|capacity> <주소> [label]` | k6 부하 테스트 + 같은 시각 자원 사용률 기록(병목 근거). 구간별 RPS·p95·SLO 판정 표 생성 |
-| `probe.sh` · `probe-summary.py` | 1초 간격 클라이언트 측 SLI 기록 · 가용성·실패 구간 요약 |
-| `mark.sh` | 타임라인 기록(UTC·KST) |
-| `node-watch.sh` | 워커 수·Pending 파드·HPA 최소값 기록(S6) |
-| `backup-pull.sh` · `restore.sh` · `rpo-rto.sh` | 오프사이트 사본 · 복원 · RPO/RTO 계산 |
-| `cost-report.py` | VM-시간·월 비용·사용자당 비용(설계 계산/실측) |
-| `lock-deps.sh` | Python 의존성 해시 고정 |
-| `extract-rules.py` | Helm 값에서 알림 규칙 추출(promtool 시험용) |
-| `package.sh <제출자료 폴더>` | 커밋된 코드와 로컬 최종 보고서·증빙을 검사해 제출용 ZIP 생성 |
+| 기능 점검 | 18/18 (로컬, 클러스터) |
+| 이미지 취약점 (수정판이 있는 HIGH·CRITICAL) | 12 → 0 (S5, Starlette 0.41.3 → 1.10.0 등) |
+| Checkov | 실패 6 → 0 (통과 86, 사유를 적은 skip 7) |
+| Conftest | HCL 210/210 통과 · 일부러 위반한 시험 코드 12건, plan 11건 모두 검출 |
+| gitleaks | 커밋 이력 전체 유출 0건 |
 
-## 재현 방법
-사전: VPN 연결, Terraform ≥ 1.5, kubectl, Docker, SSH 키
+## 알려진 한계
 
-### GitHub Actions로 검증한 이미지 발행
+측정 중 확인했지만 고치지 않고 남긴 문제입니다. 자세한 분석은 각 시나리오 문서에 있습니다.
 
-1. Docker Hub에 공개 저장소 `<사용자명>/dk-studyroom`을 준비한다. GitHub 저장소의 **Settings → Secrets and variables → Actions**에서 `DOCKERHUB_USERNAME`을 변수로, 해당 Docker Hub 저장소에 푸시할 수 있는 `DOCKERHUB_TOKEN`을 시크릿으로 등록한다.
-2. 이미지 변경이 `main`에 반영되면 `iac-check`가 `app/Dockerfile`로 빌드하고 스모크 테스트와 Trivy 검사를 실행한다. 모든 CI 작업을 통과하면 `publish`가 같은 이미지를 `docker.io/<사용자명>/dk-studyroom:<앱 버전>-build.<Actions 실행 번호>`로 발행한다. 태그 예시는 `1.1.0-build.12`이며, 앱 버전은 빌드된 이미지의 `APP_VERSION`을 사용한다.
-3. 해당 Actions 실행의 **Summary**에서 `app_image` 값을 복사해 로컬 `terraform/platform/terraform.tfvars`에 반영한다. VPN에 연결해 `bash scripts/policy-plan.sh platform`을 실행하고, 계획을 검토한 뒤 `terraform -chdir=terraform/platform apply tfplan`으로 적용한다.
-4. `kubectl --kubeconfig "$HOME/.kube/studyroom.config" -n studyroom rollout status deployment/studyroom-api`로 업데이트를 확인한다.
+- **DB VM 정지 시 조회 가용성 81.82%** (목표 99%, 클러스터 실측). `/readyz`가 DB 응답을 기다리느라 프로브 제한 시간(2초)을 넘겨 처음 44~45초 동안 모든 파드가 NotReady가 됩니다. DB 서킷 브레이커가 없어 stale 응답에도 0.7~2.7초가 걸립니다. → [S1-b](scenarios/S1b-db-failure.md)
+- **비용 절감 −5.5%**로 목표 6%에 미달했습니다. 축소에 13분 가까이 걸리기 때문이며, 그대로 수용했습니다. → [S6](scenarios/S6-cost.md)
+- **시간대 동작은 재현값입니다.** 01:00·06:30 전환은 CronJob을 수동으로 실행해 재현했고, 실제 하루 동안 기록하지는 않았습니다.
+- **S5 롤아웃 중 실패 요청**은 클러스터에서 측정하지 않았습니다(로컬에서 탐지·조치·재검증까지만 실측).
+- CKS가 기본 설치하는 클러스터 오토스케일러는 1.24 alpha 빌드라서 PDB(v1beta1)를 읽지 못합니다. metrics-server에 `safe-to-evict` 주석을 달아 축소를 막지 않도록 우회했습니다.
+- etcd 저장 데이터 암호화는 CKS 기본값(미설정) 그대로입니다. Prometheus는 emptyDir를 쓰므로 노드를 교체하면 지표가 사라집니다.
 
-### 수동 재현
+## 로컬에서 실행하기
+
+클러스터 없이 Docker만으로 앱·MariaDB·Redis를 띄울 수 있습니다.
 
 ```bash
-# 0) 앱 이미지 (Docker Hub 공개 저장소)
-docker build -t <id>/dk-studyroom:1.1.0 app && docker push <id>/dk-studyroom:1.1.0
-# push 출력의 digest를 platform tfvars의 app_image에 "…:1.1.0@sha256:…"로 적는다
+cd app && docker compose up -d --build && cd ..
+# http://localhost:8000 에서 예약 화면 확인
 
-# 1) VM 계층: 클러스터 + DB VM  (오토스케일링·DB 대역 옵션은 tfvars.example 주석 참고)
-test -f terraform/infra/terraform.tfvars || cp terraform/infra/terraform.tfvars.example terraform/infra/terraform.tfvars
-# terraform/infra/terraform.tfvars에 실제 값을 입력한다.
+python -I tests/smoke/smoke_test.py            # 기능 점검 18/18
+python -I tests/smoke/degrade_test.py both     # DB 장애 시 개선 전/후 비교
+
+cd app && docker compose down -v
+```
+
+| 엔드포인트 | 설명 |
+|---|---|
+| `GET /` | 예약 화면 |
+| `GET /api/rooms` · `GET /api/rooms/{id}/availability` | 스터디룸 목록 · 빈 시간 조회 |
+| `POST /api/reservations` · `GET /api/reservations` · `DELETE /api/reservations/{id}` | 예약 생성 · 조회 · 취소 |
+| `GET /healthz` · `GET /readyz` | 생존 · 준비 프로브 |
+| `GET /metrics` | Prometheus 지표 |
+
+## 클라우드에 배포하기
+
+**사전 준비:** Solid Cloud VPN 연결 · CloudStack API 키 · Terraform 1.5 이상 · kubectl · Docker · SSH 키
+
+Terraform은 두 계층으로 나뉩니다. `infra`는 VM(클러스터와 DB)을, `platform`은 클러스터 안의 모든 자원을 만듭니다.
+
+```bash
+# 1) 앱 이미지를 준비한다 (또는 아래 CI가 발행한 이미지를 사용)
+docker build -t <DockerHub ID>/dk-studyroom:1.1.0 app
+docker push <DockerHub ID>/dk-studyroom:1.1.0      # 출력된 digest를 기록
+
+# 2) infra: CKS 클러스터 + DB VM
+cp terraform/infra/terraform.tfvars.example terraform/infra/terraform.tfvars   # 값 입력
 terraform -chdir=terraform/infra init
-bash scripts/policy-plan.sh infra
-terraform -chdir=terraform/infra apply tfplan  # 사람이 plan을 읽고 실행
+bash scripts/policy-plan.sh infra                  # plan → 정책 검사
+terraform -chdir=terraform/infra apply tfplan      # plan을 읽고 직접 적용
 
-# 2) kubeconfig
+# 3) kubeconfig를 저장소 밖(~/.kube, 권한 600)에 받기
 bash scripts/get-kubeconfig.sh '<컨트롤 노드 IP>'
 
-# 3) 클러스터 내부 계층
-test -f terraform/platform/terraform.tfvars || cp terraform/platform/terraform.tfvars.example terraform/platform/terraform.tfvars
-# terraform/platform/terraform.tfvars에 실제 값을 입력한다.
+# 4) platform: 앱 · Redis · NetworkPolicy · HPA · CronJob · 모니터링
+cp terraform/platform/terraform.tfvars.example terraform/platform/terraform.tfvars
+#    app_image = "docker.io/<ID>/dk-studyroom:1.1.0@sha256:<digest>"
 terraform -chdir=terraform/platform init
 bash scripts/policy-plan.sh platform
 terraform -chdir=terraform/platform apply tfplan
 
-# 4) 확인
-python -I tests/smoke/smoke_test.py 'http://<노드 IP>:30080'     # 18/18
-terraform -chdir=terraform/platform output monitoring_access
+# 5) 확인
+python -I tests/smoke/smoke_test.py 'http://<노드 IP>:30080'   # 18/18
+terraform -chdir=terraform/platform output monitoring_access   # Grafana(:30030) 등 접속 방법
 
 # 정리 (역순)
-terraform -chdir=terraform/platform destroy && terraform -chdir=terraform/infra destroy
-```
-노드 오토스케일링 모드에서는 **주간(워커 2대일 때)** plan·apply한다. 야간 plan의 `size 1 -> 2`는 `terraform/policy/plan/plan.rego`의 W1이 경고로 알려 준다.
-
-로컬(클러스터 없이):
-```bash
-cd app && docker compose up -d --build && cd ..
-python -I tests/smoke/smoke_test.py            # 18/18
-python -I tests/smoke/degrade_test.py both     # DB 장애 개선 전/후 비교
+terraform -chdir=terraform/platform destroy
+terraform -chdir=terraform/infra destroy
 ```
 
-## 점검 (CI `.github/workflows/iac-check.yml`과 같은 명령)
-도구 이미지는 모두 태그+다이제스트로 고정한다(워크플로 `env` 참고). 아래는 요지.
-```bash
-terraform fmt -check -recursive terraform
-terraform -chdir=terraform/infra validate && terraform -chdir=terraform/platform validate
-docker run --rm -v "$PWD:/src" "$CHECKOV_IMAGE" -d /src/terraform --framework terraform --skip-path /src/terraform/policy/testdata
-(cd terraform && docker run --rm -v "$PWD:/project" -w /project "$CONFTEST_IMAGE" test --parser hcl2 -p policy infra/*.tf platform/*.tf)
-docker run --rm -v "$PWD/terraform/policy:/p" -w /p "$CONFTEST_IMAGE" test --namespace plan -p plan testdata/plan-good.json
-docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" config --severity HIGH,CRITICAL /src
-docker save dk-studyroom:1.1.0-local -o app.tar && docker run --rm -v "$PWD:/in:ro" "$TRIVY_IMAGE" image --input /in/app.tar --severity HIGH,CRITICAL
+- tfvars 파일과 Terraform 상태 파일은 `.gitignore` 대상입니다. 변수 설명은 각 `terraform.tfvars.example`의 주석을 참고하세요.
+- 노드 오토스케일링을 켠 상태에서는 **워커가 2대인 낮 시간에** plan·apply하세요. 밤에 plan하면 `size 1 -> 2` 변경이 보이며, plan 정책(W1)이 경고로 알려 줍니다.
+- Windows Git Bash에서는 `scripts/_docker.sh`가 경로 변환(`MSYS_NO_PATHCONV`, `cygpath`)을 처리합니다.
+
+## CI/CD
+
+[`.github/workflows/iac-check.yml`](.github/workflows/iac-check.yml)이 push와 PR마다 실행됩니다. CI는 클러스터에 접근하지 않으며, 실제 배포는 위의 plan 검사 절차로 사람이 합니다.
+
+| 작업 | 내용 |
+|---|---|
+| `terraform` | `fmt` · `validate` · Checkov · Conftest(HCL 정책, 위반 시험 코드가 반드시 실패하는지까지) · Trivy config |
+| `app` | 이미지 빌드 → MariaDB·Redis와 함께 기동 → 기능 점검 18항목 · DB 장애 비교 · Trivy image · shellcheck |
+| `observability` | SLO 기록 규칙·알림 단위 시험(promtool) |
+| `secrets` | gitleaks — 커밋 이력 전체 |
+| `publish` | `main` push에서 위 작업이 모두 통과하면, **검증한 바로 그 이미지**를 `docker.io/<ID>/dk-studyroom:<앱 버전>-build.<실행 번호>`로 발행하고 Summary에 다이제스트를 남긴다 |
+
+`publish`를 쓰려면 저장소 **Settings → Secrets and variables → Actions**에 변수 `DOCKERHUB_USERNAME`과 시크릿 `DOCKERHUB_TOKEN`을 등록하세요. 발행된 `app_image` 값을 platform tfvars에 넣고 4단계를 다시 실행하면 무중단 롤링 업데이트가 됩니다.
+
+## 저장소 구조
+
 ```
-Windows Git Bash에서는 `scripts/_docker.sh`가 경로 변환(`MSYS_NO_PATHCONV`, `cygpath`)을 처리한다.
-
-## 남은 작업
-
-1. LMS에서 마감일을 확인한다. 안내서 기준은 14주차 수업일 12:00(KST)이며, 당일 23:59까지 지각 제출 시 총점에서 20% 감점된다.
-2. Solid Cloud VPN에서 Terraform 검사와 실제 plan 정책 검사를 실행한다. 클러스터와 DB를 재생성하는 시험은 오프사이트 사본과 대상 자원을 확인한 뒤 진행한다. 기존 apply의 변경 없음 로그에 재생성 후 기능 점검 18/18과 소요 시간을 추가한다.
-3. S1 워커 정지를 개선 전후 같은 조건에서 재현해 타임라인, 진입점별 가용성, 연속 실패 시간과 용량 복구 시간을 남긴다. S5는 로컬 Trivy 탐지·조치·재검증까지 실측했고, 클러스터 롤아웃 중 실패 요청은 측정하지 않았다. 제출용 두 카드는 S1과 S6이며(S6 전환은 CronJob 수동 실행으로 재현), S1-b는 같은 S1 카드의 DB 시험, S5는 보안 절차 추가 증빙이다.
-4. 캐시 전후 k6 `peak`·`capacity`를 실행하고 p95·실패율·처리량·자원 사용률로 병목을 비교한다. Grafana의 관측 기간과 단기 SLI를 기록하고, DB 복원 시험에서 RPO·RTO와 잃은 행 수를 잰다.
-5. S6은 고정 2대 기준과 비교해 주·야간 1회 이상을 포함한 24시간 이상의 워커 VM 수와 상태를 기록한다. CloudStack에서 VM 생성·삭제 시각을 확인해 월 VM-시간과 사용자당 비용을 갱신한다.
-6. Checkov 결과와 각 클러스터 시험의 핵심 화면을 마스킹해 `evidence/`에 저장한다. 앞 단계가 끝나면 실제 증빙으로 최종 보고서를 작성하고 같은 Markdown을 PDF로 내보낸다. 시연 영상은 선택이다.
-
-## 제출
-
-측정을 마친 뒤 저장소 옆에 `기말과제_제출자료/`를 만들고 `docs/REPORT.md`, `docs/REPORT.pdf`, 보고서에서 쓰는 `docs/figures/`, 마스킹한 `evidence/`를 넣는다. 기존 참고 자료와 새 측정 결과 중 보고서에 필요한 증빙을 여기에 모은다. 코드를 커밋한 뒤 저장소 루트에서 실행한다.
-
-```bash
-bash scripts/package.sh '../기말과제_제출자료'
+app/                  FastAPI 앱, Dockerfile, 로컬용 docker-compose, 해시 고정 requirements
+terraform/
+  infra/              CKS 클러스터(노드 오토스케일링) + DB VM(cloud-init)
+  platform/           앱 · Redis · NetworkPolicy · HPA · PDB · 노드 예약 파드 · CronJob · 모니터링
+  policy/             Conftest 정책(HCL · plan JSON)과 위반 시험 데이터
+tests/
+  smoke/              기능 점검 18항목, DB 장애 개선 전후 비교
+  k6/                 부하 시험(smoke · peak · capacity)
+  prometheus/         SLO 알림 규칙 단위 시험
+scenarios/            장애·운영 시나리오 기록(S1, S1-b, S5, S6)
+scripts/              운영·측정 스크립트(아래)
+.github/workflows/    CI
 ```
-스크립트는 커밋된 코드와 지정한 로컬 보고서·증빙을 임시 폴더에 모아 검사한다. 필수 파일 누락, 제외 경로 포함, 시크릿 검출 시 압축 생성이 중단된다. 마스킹한 이미지와 PDF는 육안으로 최종 확인하고, 생성된 `32222871_유지훈_최종과제.zip` 1개를 LMS에 업로드한다.
+
+<details>
+<summary><b>scripts/ 목록</b></summary>
+
+| 스크립트 | 용도 |
+|---|---|
+| `policy-plan.sh <infra\|platform>` | plan → JSON(저장소 밖 임시 파일) → Conftest plan 정책 검사 |
+| `get-kubeconfig.sh` | kubeconfig를 `~/.kube`에 권한 600으로 받기 |
+| `load-test.sh <smoke\|peak\|capacity> <주소> [label]` | k6 부하 시험과 같은 시각의 자원 사용률을 함께 기록하고, 구간별 RPS·p95·SLO 판정 표를 만든다 |
+| `probe.sh` · `probe-summary.py` | 1초 간격 클라이언트 측 SLI 기록 · 가용성과 실패 구간 요약 |
+| `node-watch.sh` | 워커 수 · Pending 파드 · HPA 최소값 기록(S6) |
+| `mark.sh` | 시험 타임라인 기록(UTC · KST) |
+| `backup-pull.sh` · `db-logical-backup.sh` · `restore.sh` · `rpo-rto.sh` | 오프사이트 백업 · 논리 백업/복원 · 복원 · RPO/RTO 계산 |
+| `cost-report.py` | VM-시간 · 월 비용 · 사용자당 비용(설계 계산과 실측) |
+| `lock-deps.sh` | Python 의존성 해시 고정 |
+| `extract-rules.py` | Helm 값에서 알림 규칙 추출(promtool 시험용) |
+| `package.sh <제출자료 폴더>` | 과제 제출용 ZIP 생성(필수 파일·제외 경로·시크릿 검사 포함) |
+
+</details>
+
+## 관련 문서
+
+| 문서 | 내용 |
+|---|---|
+| [`scenarios/S1-node-failure.md`](scenarios/S1-node-failure.md) | 워커 노드 장애 — 개선 전후 타임라인과 가용성 |
+| [`scenarios/S1b-db-failure.md`](scenarios/S1b-db-failure.md) | DB 장애 · 전체 재구축 RPO/RTO |
+| [`scenarios/S5-vulnerability.md`](scenarios/S5-vulnerability.md) | 긴급 취약점 대응 절차 |
+| [`scenarios/S6-cost.md`](scenarios/S6-cost.md) | 주·야간 노드 축소와 비용 계산 |
+| [`ai-log.md`](ai-log.md) | AI 도구 사용 기록 — AI가 틀린 사례와 바로잡은 과정 포함 |
+| [`CLAUDE.md`](CLAUDE.md) | AI 코딩 도우미에게 준 작업 규칙 |
+| [`THIRD_PARTY.md`](THIRD_PARTY.md) | 사용한 오픈소스와 라이선스 |
+
+---
+
+인프라 설계 및 구축 2026-2 최종 과제 · 32222871 유지훈
