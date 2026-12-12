@@ -1,6 +1,6 @@
 # S6 비용 — 가용성을 올리면서 늘어난 VM 비용을 노드 수 자동 조절로 줄인다
 
-> 상태: **설계 계산과 정책 시험 완료** / VM 수 변화와 비용 실측 대기(`[측정 필요]`, 배포 후 24시간 이상 기록)
+> 상태: **재현 측정 완료**(2026-12-12, 01:00·06:30 전환을 CronJob 수동 실행으로 2회 재현) — 축소·확장 시간은 실측, 월 VM-시간은 실측 전환 시간으로 계산. 실제 하루 이상 기록은 `[측정 필요]`
 > 증거: `scripts/cost-report.py plan` 출력(아래 3장), `evidence/policy/plan-fixtures.txt`, `evidence/policy/hcl.txt`
 
 ## 1. 상황 설정과 대응 목표
@@ -42,7 +42,7 @@ sequenceDiagram
 | CKS 노드 오토스케일링 | `terraform/infra/main.tf` (`autoscaling_enabled`, `min_size = 1`, `max_size = 2`) | 노드 수를 실제로 바꾸는 주체(CloudStack이 클러스터에 Cluster Autoscaler 배포) |
 | 노드 예약 파드 | `terraform/platform/scaling.tf` (`node-reserve`, PriorityClass -1, required anti-affinity) | 주간 노드 2대를 "요청"한다. 다른 파드가 필요하면 먼저 밀려난다 |
 | 시간대별 CronJob 4개 | 같은 파일 (`reserve-day 06:30`, `hpa-day 07:00`, `hpa-night 01:00`, `reserve-night 01:00`) | 사람 개입 없이 매일 반복. 서비스 계정은 HPA 하나·Deployment 하나만 get/patch |
-| 축소를 막는 요소 제거 | `redis.tf`, `addons.tf`, `app.tf` | emptyDir 파드에 `safe-to-evict`, kube-system PDB(coredns, calico), 앱 PDB `max_unavailable = 1` |
+| 축소를 막는 요소 제거 | `redis.tf`, `addons.tf`, `app.tf` | emptyDir 파드와 **metrics-server**에 `safe-to-evict`(5.1의 2차 수정), kube-system PDB(coredns, calico — CKS 오토스케일러는 읽지 못해 drain용), 앱 PDB `max_unavailable = 1` |
 | 비용 지표 | `values/kps-values.yaml` (`cost:worker_nodes:ready`) | Grafana에서 시간대별 워커 수 확인, promtool 시험 통과 |
 | 비용 가드레일(정책) | `terraform/policy/studyroom.rego` R5, `plan/plan.rego` P1·W1 | 노드 상한 2, 오퍼링 Small·Medium, 컨트롤 1대. 위반 plan은 apply 전에 실패 |
 
@@ -97,16 +97,37 @@ scripts/mark.sh evidence/s6/timeline.csv night "01:00 CronJob 실행 확인"   #
 python scripts/cost-report.py measured evidence/s6/nodes.csv --users 3000 --price 0.052 --currency USD
 ```
 축소가 안 될 때 원인 확인(배포 이름은 `kubectl -n kube-system get deploy`로 확인): `kubectl -n kube-system logs deploy/cluster-autoscaler | grep -i "not be removed\|scale-down"`
-(흔한 원인: PDB 여유 0, 로컬 저장소(emptyDir) 파드, kube-system 파드 — 모두 코드로 조치해 두었다)
+(흔한 원인: PDB 여유 0, 로컬 저장소(emptyDir) 파드, kube-system 파드. 이 클러스터에서 실제로 걸린 것은 kube-system 파드였다 — 5.1)
 
-| 지표 | 구성 B(계산) | 구성 C 실측 | 출처 |
+| 지표 | 구성 B(계산) | 구성 C 재현 실측 | 출처 |
 |---|---|---|---|
-| 평균 워커 수(하루) | 2.00(고정 기준) | `[측정 필요]` | 노드 관측값과 CloudStack VM 이력 |
-| 월 환산 VM-시간 | 2,880(고정 기준) | `[측정 필요]` | cost-report measured 및 VM 이력 |
-| 월 비교 비용 / 사용자당 비용 | 149.76 USD / 0.0499 USD(비교 단가 기준) | `[측정 필요]` | 같은 출력 |
-| 야간 축소 완료 시각(01:00 기준 지연) | — | `[측정 필요]` | nodes.csv |
-| 주간 확장 완료 시각(06:30 기준 지연) | — | `[측정 필요]` (07:00 전 완료 목표) | nodes.csv |
-| 주간 SLO 영향(전환 구간 실패 요청) | — | `[측정 필요]` | probe.sh |
+| 야간 축소 완료(트리거 → VM 삭제) | — | 1차 12분 48초 · 2차 12분 58초(불필요 판정 1분 45초~2분 17초 + 기본 대기 10분 + 삭제 약 1분) | `evidence/s6/timeline.csv`, `ca.log` |
+| 주간 확장 완료(트리거 → 새 노드 Ready) | — | 1차 3분 41초(확장 결정까지 1분 48초 지연) · 2차 **2분 42초**(결정 18초). 07:00 전 완료 목표 충족 | 같은 파일, `scale-nodes.csv` |
+| 워커 1대 구간(하루) | 0 | 약 5시간 17~19분(01:13 VM 삭제 ~ 06:30 확장 요청) | 위 시간으로 계산 |
+| 월 환산 VM-시간 | 2,880 | **약 2,720(-5.5%)** — 목표 -6%에 0.5%p 미달 | 계산값(실측 전환 시간 사용) |
+| 월 비교 비용 / 사용자당 비용 | 149.76 USD / 0.0499 USD | 141.47 USD / 0.0472 USD(비교 단가 기준) | 같은 계산 |
+| 전환 구간 실패 요청 | — | **0건**(축소·확장 실행 구간). 전체 창 06:32~07:35 2,460회 중 입구별 2~4회, 전환과 무관한 시각(유휴 중)이라 PC→VPN 경로로 추정, 원인 미확정 | `probe.csv`, `probe-summary.txt` |
+| 평균 워커 수(실제 하루) | 2.00 | `[측정 필요]`(재현이라 실제 01:00·06:30 기록 없음) | nodes.csv |
+
+### 5.1 재현 결과(2026-12-12 UTC, 수동 트리거 `kubectl create job --from=cronjob/…`)
+
+| 단계 | 1차(06:32~06:50) | 2차(07:12~07:35, 수정 후) |
+|---|---|---|
+| 조건 | metrics-server가 **남는 노드**(…7b3)에 있음 | metrics-server가 **지워질 노드**(…ff34)에 있음 — 수정 전이면 두 노드 모두 축소 불가인 조건 |
+| 야간: 불필요 판정 | 06:33:53(+1:45) | 07:15:10(+2:17), `cannot be removed … metrics-server` 없음 |
+| 야간: 축소 실행 → 워커 1대 | 06:43:58 → 06:44:07 | 07:25:15(옮길 파드: metrics-server) → 07:25:25 |
+| 야간: CloudStack VM 삭제 | 06:44:56(+12:48) | 07:25:51(+12:58) |
+| 주간: 확장 결정 | 06:47:48(+1:48, 그 전 `No expansion options` 반복) | 07:31:43(+0:18) |
+| 주간: 새 노드 Ready · 예약 파드 Running | 06:49:41(+3:41) · 06:49:53 | 07:34:07(+2:42) · 07:34:32 |
+| 응답 실패(실행 구간) | 0 | 0 |
+
+**1차에서 찾은 문제와 수정**
+1. **오토스케일러가 PDB를 읽지 못한다.** CKS가 설치한 오토스케일러는 `Cluster Autoscaler 1.24.0-alpha.2`(`apache/cloudstack-kubernetes-autoscaler:latest`)다. PDB를 `policy/v1beta1`으로 읽는데, 1.32 클러스터에는 이 API가 없다(로그 `failed to list *v1beta1.PodDisruptionBudget` 반복). 그래서 코드로 넣은 kube-system PDB는 오토스케일러에게 보이지 않았다. PDB도 주석도 없는 kube-system 파드(metrics-server, cluster-autoscaler)가 있는 노드는 축소 대상에서 빠졌다. 같은 날 S1 전에는 `…f10 cannot be removed: … metrics-server` 기록이 있다. 1차 축소가 된 것은 S1 때 metrics-server가 남는 노드로 옮겨졌기 때문이다(배치 우연).
+   → **수정**: metrics-server(우리 Helm 차트)에 `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"`를 달았다(`addons.tf`). 이 주석은 파드 API(v1)로 읽힌다. 2차에서 metrics-server를 지워질 노드에 둔 채 축소되는 것으로 확인했다(이동 중 지표 공백 약 52초, 야간이라 수용).
+2. **확장 결정이 늦어질 수 있다.** 이 오토스케일러는 컨트롤 노드도 같은 노드 그룹으로 보고, 새 노드 템플릿을 컨트롤 노드로 만들 때가 있다. 그동안에는 `control-plane` taint 때문에 예약 파드가 "새 노드에도 못 들어간다"고 계산해 확장하지 않는다(1차 1분 48초, `predicate checking error … had taint`). 2차에서는 18초였다.
+   → **수정하지 않음**: 06:30 예약 확장과 07:00 주간 전환 사이에 30분 여유가 있어 몇 분 지연은 수용한다. 컨트롤 노드에 예약 파드를 하나 더 두는 우회안은 비표준이라 택하지 않았다. 지연 상한은 보장되지 않으므로 남은 위험에 둔다.
+
+**목표 판정**: ② 주간 노드 1대 장애 허용(S1 개선 후 실측)과 ④ 매일 자동 전환(재현으로 동작 확인)은 충족. ③ 비용 상한 차단은 4장에서 충족. ① 6% 절감은 계산상 -5.5%로 0.5%p 미달이다. 전환 자체(축소 13분)가 1대 구간을 줄이기 때문이다. 일정 조정(예: `reserve-day` 06:30 → 06:45, 확장 실측 최대 3분 41초의 4배 여유)으로 -5.8%까지 줄일 수 있으나 6%에는 못 미친다. 주간 가용성을 위해 수용한다.
 
 ## 6. 포스트모템
 
@@ -115,12 +136,16 @@ python scripts/cost-report.py measured evidence/s6/nodes.csv --users 3000 --pric
 **재발 방지**
 | 조치 | 상태 |
 |---|---|
-| 노드 수를 조절하는 주체(Cluster Autoscaler)를 켜고, 축소를 막는 요소(PDB·로컬 저장소)를 제거 | 완료 |
+| 노드 수를 조절하는 주체(Cluster Autoscaler)를 켜고, 축소를 막는 요소(로컬 저장소·kube-system 파드)를 제거 | 완료(2차 재현에서 metrics-server 주석 효과 확인) |
 | 비용 지표(`cost:worker_nodes:ready`)를 대시보드에 — "파드 수"가 아니라 "VM 수"를 본다 | 완료 |
 | 비용 상한 정책을 plan 단계에서 자동 검사(apply 전 차단) | 완료 |
-| 하루 이상 실측으로 계산값 확인 | 배포 후 |
+| 전환 재현 2회로 축소·확장 시간 실측 | 완료(5.1) |
+| 실제 01:00·06:30 하루 이상 기록 | `[측정 필요]` |
 
 **남은 위험과 다음 단계**
 - 06:30 확장이 실패하면(예: VM 한도·CloudStack 오류) 주간에 워커 1대로 운영된다 → node-reserve 파드가 Pending으로 남으므로 알림 대상(다음 개선: `kube_pod_status_phase{phase="Pending"}` 15분 지속 ticket).
 - CKS 오토스케일러는 CloudStack이 관리하는 구성 요소라 세부 설정(축소 대기 시간 등)을 Terraform으로 바꿀 수 없다 → 리포트 3장 "provider 미지원 항목"에 기재.
+- **관리형 오토스케일러의 버전을 통제하지 못한다**: 이미지가 `:latest`(이 저장소의 태그 고정 원칙과 어긋남, CKS 소유)이고 1.24 알파라 PDB를 읽지 못한다. coredns·calico-kube-controllers(CKS 소유)는 평소 컨트롤 노드에 있어 영향이 없으나, 장애로 워커에 옮겨지면 그 노드는 축소되지 않는다(비용만 늘고 가용성 영향 없음). 감지: `cost:worker_nodes:ready`가 야간에 2이면 확인.
+- **확장 지연 상한 없음**(5.1의 2): 실측 18초~1분 48초. 다음 개선: 07:00에 워커가 2대 미만이면 알림.
+- 축소·확장 중 Prometheus·Alertmanager가 옮겨지며 emptyDir 데이터가 사라진다(1차 재현에서 발생). SLI 장기 기록은 별도 저장이 필요하다(리포트 남은 위험).
 - 이용 통계가 쌓이면 주말·방학 일정에 맞춰 CronJob 일정을 늘려 절감 폭을 키울 수 있다.

@@ -6,6 +6,7 @@ locals {
 
   # Cluster Autoscaler가 emptyDir(로컬 저장소)를 쓰는 파드가 있는 노드를 줄이지 못하는 기본 동작을 푼다.
   # 캐시(Redis)·모니터링 데이터는 잃어도 되는 값이라 축출을 허용한다.
+  # metrics-server(kube-system)에도 붙인다: 이 클러스터의 오토스케일러는 PDB를 읽지 못한다(addons.tf).
   ca_evictable = { "cluster-autoscaler.kubernetes.io/safe-to-evict" = "true" }
 
   app_labels   = { "app.kubernetes.io/name" = "studyroom-api", "app.kubernetes.io/part-of" = "dk-studyroom" }
